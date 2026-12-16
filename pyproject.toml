@@ -1,0 +1,68 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hsta"
+version = "0.1.0"
+description = "HSTA: Hierarchical Summary-Tree Attention — sublinear, exact-partition, differentiable tree attention in PyTorch, C++20 SIMD, and CUDA"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.11"
+authors = [
+    {name = "uchebnick", email = "uuuchebnick@gmail.com"},
+]
+keywords = [
+    "attention",
+    "sparse-attention",
+    "kv-cache",
+    "long-context",
+    "pytorch",
+    "cuda",
+    "hierarchical-tree",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "torch>=2.4",
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+paper = [
+    "matplotlib>=3.8",
+]
+
+[project.urls]
+Homepage = "https://github.com/uchebnick/HSTA"
+Repository = "https://github.com/uchebnick/HSTA"
+Issues = "https://github.com/uchebnick/HSTA/issues"
+
+[tool.setuptools]
+packages = ["hsta", "gtree", "gtree.backends"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+gtree = [
+    "csrc/common/*.h",
+    "csrc/cpu/*.h",
+    "csrc/cpu/*.cpp",
+    "csrc/cuda/*.cpp",
+    "csrc/cuda/common/*",
+    "csrc/cuda/sm80/*",
+    "csrc/cuda/sm89/*",
+    "verify/README.md",
+    "verify/build_ptx.sh",
+    "verify/specs/*.lean",
+]

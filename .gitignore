@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# Native compiled artifacts
+gtree/csrc/cpu/build/
+gtree/verify/ptx/
+*.so
+*.dylib
+*.dll
+*.ptx
+*.o
+
+# LaTeX intermediate files (keep paper/hsta.pdf and paper/figures/*.pdf)
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+paper/*.toc
+paper/*.fls
+paper/*.fdb_latexmk
+
+# Editors & OS
+.DS_Store
+.vscode/
+.idea/

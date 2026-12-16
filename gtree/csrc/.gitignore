@@ -1,0 +1,7 @@
+build/
+ptx/
+*.so
+*.dylib
+*.o
+*.ptx
+*.cubin
