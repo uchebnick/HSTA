@@ -1,0 +1,22 @@
+% Figure: split execution engine.
+\begin{tikzpicture}[
+  font=\footnotesize, >=Stealth,
+  stage/.style={draw=#1!85!black, fill=#1!9, rounded corners=3pt, line width=0.7pt, minimum height=1.55cm, text width=2.85cm, align=left, inner sep=4pt},
+  io/.style={font=\scriptsize, text=black!70, align=center},
+]
+\node[stage=hstablue] (s1) at (0,0) {\textbf{Block 1: traverse}\\[1pt]
+  \scriptsize 1 warp / query row\\ reads \emph{only} the tree index\\ emits leaf ids + summary\\ state $(m_s,\ell_s,o_s)$};
+\node[stage=hstagreen, right=0.68cm of s1] (s15) {\textbf{Stage 1.5: page table}\\[1pt]
+  \scriptsize dedupe leaf ids per chunk\\ LRU slot cache in HBM\\ misses $\to$ \texttt{fetch\_fn}\\ (RAM / NVMe)};
+\node[stage=hstablue, right=0.68cm of s15] (s2) {\textbf{Block 2: leaf worker}\\[1pt]
+  \scriptsize flash-style online softmax\\ over fetched pages\\ exact LSE merge with\\ $(m_s,\ell_s,o_s)$};
+\node[stage=hstaorange, right=0.92cm of s2, text width=2.25cm] (bw) {\textbf{Backward}\\[1pt]
+  \scriptsize recompute $p$ in regs\\ $dQ$, $d\,\text{bias}$, $d\,\text{summ}$\\ accepts $dO$ \emph{and} $d\lse$};
+\draw[->, line width=0.7pt] (s1) -- node[above, io] {ids} (s15);
+\draw[->, line width=0.7pt] (s15) -- node[above, io] {slots} (s2);
+\draw[->, line width=0.7pt] (s2) -- node[above, io] {$O,\lse$} (bw);
+\node[io, below=0.12cm of s1] {$O(B F \log_F N)$ dot products};
+\node[io, below=0.12cm of s15] {disk bytes $\propto$ \#unique leaves};
+\node[io, below=0.12cm of s2] {$O(b_0 L)$ tokens, no $N$-sized mask};
+\node[io, below=0.12cm of bw] {merges with local / sink\\ attention via $d\lse$};
+\end{tikzpicture}

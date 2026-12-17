@@ -1,0 +1,61 @@
+% Figure: one query's traversal of a fanout-2 tree with beam 2 per level, and the induced partition.
+\begin{tikzpicture}[
+  font=\footnotesize, >=Stealth,
+  nd/.style={circle, draw=black!50, fill=white, minimum size=4.2mm, inner sep=0pt, line width=0.5pt},
+  kept/.style={nd, fill=hstablue!25, draw=hstablue!90!black, line width=0.8pt},
+  summ/.style={nd, fill=hstaorange!35, draw=hstaorange!95!black, line width=0.8pt},
+  exact/.style={nd, fill=hstablue!80, draw=hstablue!90!black, text=white, line width=0.8pt},
+  unv/.style={nd, draw=black!25, fill=black!3, text=black!35},
+  edge/.style={draw=black!30, line width=0.4pt},
+  hedge/.style={draw=hstablue!80!black, line width=1.0pt},
+]
+\def\dx{0.62}
+% leaves 0..15 at y=0; level1 nodes 0..7 at y=1.1; top nodes 0..3 at y=2.2
+% top level (all 4 scored): keep 1,2 ; summarize 0,3
+\foreach \j/\s in {0/summ,1/kept,2/kept,3/summ} {
+  \pgfmathsetmacro{\xx}{(4*\j+1.5)*\dx}
+  \node[\s] (t\j) at (\xx,2.3) {};
+}
+% level 1: candidates are children of t1,t2 = nodes 2,3,4,5 ; keep 3,4 ; summarize 2,5 ; others unvisited
+\foreach \i/\s in {0/unv,1/unv,2/summ,3/kept,4/kept,5/summ,6/unv,7/unv} {
+  \pgfmathsetmacro{\xx}{(2*\i+0.5)*\dx}
+  \node[\s] (m\i) at (\xx,1.2) {};
+}
+% leaves: candidates children of m3,m4 = leaves 6,7,8,9 ; keep 7,8 exact ; summarize 6,9
+\foreach \i/\s in {0/unv,1/unv,2/unv,3/unv,4/unv,5/unv,6/summ,7/exact,8/exact,9/summ,10/unv,11/unv,12/unv,13/unv,14/unv,15/unv} {
+  \node[\s, minimum size=3.6mm] (l\i) at (\i*\dx,0) {};
+}
+% edges
+\foreach \j in {0,...,3} { \pgfmathtruncatemacro{\a}{2*\j} \pgfmathtruncatemacro{\b}{2*\j+1}
+  \draw[edge] (t\j) -- (m\a); \draw[edge] (t\j) -- (m\b); }
+\foreach \i in {0,...,7} { \pgfmathtruncatemacro{\a}{2*\i} \pgfmathtruncatemacro{\b}{2*\i+1}
+  \draw[edge] (m\i) -- (l\a); \draw[edge] (m\i) -- (l\b); }
+\draw[hedge] (t1) -- (m2); \draw[hedge] (t1) -- (m3); \draw[hedge] (t2) -- (m4); \draw[hedge] (t2) -- (m5);
+\draw[hedge] (m3) -- (l6); \draw[hedge] (m3) -- (l7); \draw[hedge] (m4) -- (l8); \draw[hedge] (m4) -- (l9);
+% level labels
+\node[anchor=east, font=\scriptsize, align=right] at (-0.35,2.3) {level 2\\[-2pt]keep 2 of 4};
+\node[anchor=east, font=\scriptsize, align=right] at (-0.35,1.2) {level 1\\[-2pt]keep 2 of 4};
+\node[anchor=east, font=\scriptsize, align=right] at (-0.35,0) {leaves\\[-2pt]read 2 of 4};
+% token strip
+\def\ys{-0.75}
+\foreach \i in {0,...,15} {
+  \pgfmathsetmacro{\xx}{\i*\dx}
+  \ifnum\i=7 \def\c{hstablue!80}\else\ifnum\i=8 \def\c{hstablue!80}\else
+  \ifnum\i=6 \def\c{hstaorange!35}\else\ifnum\i=9 \def\c{hstaorange!35}\else
+  \ifnum\i<4 \def\c{hstaorange!80}\else\ifnum\i>11 \def\c{hstaorange!80}\else
+  \def\c{hstaorange!58}\fi\fi\fi\fi\fi\fi
+  \fill[\c] (\xx-0.5*\dx+0.015,\ys-0.16) rectangle (\xx+0.5*\dx-0.015,\ys+0.16);
+}
+\node[anchor=east, font=\scriptsize] at (-0.35,\ys) {KV tokens};
+\draw[decorate, decoration={brace, mirror, amplitude=3pt}, black!60] (-0.5*\dx,\ys-0.25) -- (3.5*\dx,\ys-0.25) node[midway, below=2pt, font=\scriptsize] {1 summary term};
+\draw[decorate, decoration={brace, mirror, amplitude=3pt}, black!60] (4*\dx-0.5*\dx,\ys-0.25) -- (5.5*\dx,\ys-0.25) node[midway, below=2pt, font=\scriptsize] {1 term};
+\draw[decorate, decoration={brace, mirror, amplitude=3pt}, hstablue!90!black] (6.5*\dx,\ys-0.25) -- (8.5*\dx,\ys-0.25) node[midway, below=2pt, font=\scriptsize, text=hstablue!90!black] {$2L$ exact tokens};
+\draw[decorate, decoration={brace, mirror, amplitude=3pt}, black!60] (11.5*\dx,\ys-0.25) -- (15.5*\dx,\ys-0.25) node[midway, below=2pt, font=\scriptsize] {1 summary term};
+% legend
+\begin{scope}[shift={(10.6,2.45)}]
+  \node[kept, minimum size=3.2mm] at (0,0) {}; \node[anchor=west, font=\scriptsize] at (0.2,0) {scored \& expanded};
+  \node[summ, minimum size=3.2mm] at (0,-0.38) {}; \node[anchor=west, font=\scriptsize] at (0.2,-0.38) {scored, \emph{not} expanded $\Rightarrow$ summary};
+  \node[exact, minimum size=3.2mm] at (0,-0.76) {}; \node[anchor=west, font=\scriptsize] at (0.2,-0.76) {leaf read exactly};
+  \node[unv, minimum size=3.2mm] at (0,-1.14) {}; \node[anchor=west, font=\scriptsize] at (0.2,-1.14) {never touched};
+\end{scope}
+\end{tikzpicture}

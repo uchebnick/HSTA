@@ -1,0 +1,60 @@
+% Figure 1 (left): memory hierarchy of HSTA. Compiled inline via \input.
+\begin{tikzpicture}[
+  font=\footnotesize,
+  >=Stealth,
+  scale=0.98, every node/.style={transform shape},
+  tier/.style={draw=black!55, rounded corners=3pt, line width=0.6pt},
+  page/.style={draw=black!45, fill=black!6, minimum width=3.2mm, minimum height=5.4mm, inner sep=0pt, line width=0.35pt},
+  hot/.style={page, fill=hstablue!78, draw=hstablue!90!black},
+  idx/.style={draw=hstablue!80!black, fill=hstablue!10, rounded corners=2pt, minimum height=7.2mm, align=center, inner sep=2.5pt},
+  sumbox/.style={draw=hstaorange!90!black, fill=hstaorange!15, rounded corners=2pt, minimum height=7.2mm, align=center, inner sep=2.5pt},
+]
+% --- fast tier (HBM / RAM)
+\node[tier, fill=hstablue!3, minimum width=9.6cm, minimum height=2.25cm, anchor=north west] (fast) at (0,0) {};
+\node[anchor=north west, font=\footnotesize\bfseries] at (0.14,-0.08) {Fast memory (HBM / RAM)};
+\node[anchor=north east, font=\scriptsize, text=black!60] at (9.46,-0.10) {index = 1.69\% of KV};
+
+% tree index glyph
+\begin{scope}[shift={(0.48,-1.52)}]
+  \foreach \x in {0,...,7} \fill[hstablue!70] (\x*0.20,0) circle (0.048);
+  \foreach \x in {0,...,3} {\fill[hstablue!85!black] (\x*0.40+0.10,0.36) circle (0.055);
+     \draw[hstablue!60, line width=0.35pt] (\x*0.40+0.10,0.36) -- (\x*0.40,0) (\x*0.40+0.10,0.36) -- (\x*0.40+0.20,0);}
+  \foreach \x in {0,1} {\fill[hstablue!95!black] (\x*0.80+0.30,0.70) circle (0.06);
+     \draw[hstablue!60, line width=0.35pt] (\x*0.80+0.30,0.70) -- (\x*0.80+0.10,0.36) (\x*0.80+0.30,0.70) -- (\x*0.80+0.50,0.36);}
+\end{scope}
+\node[anchor=west, align=left, font=\scriptsize] (idxlab) at (2.15,-1.18) {\textbf{tree index}\\$\mu_A,\bar v_A,n_A,r_A,\sigma^2_A$};
+
+\node[idx, minimum width=1.95cm] (b1) at (5.35,-0.98) {\textbf{1} traverse\\[-1pt]\scriptsize $O(BF\log N)$};
+\node[draw=black!45, fill=white, rounded corners=2pt, minimum width=1.95cm, minimum height=0.48cm, font=\scriptsize] (cache) at (5.35,-1.82) {LRU leaf cache};
+\node[sumbox, minimum width=1.75cm] (mrg) at (8.40,-1.40) {\textbf{3} merge\\[-1pt]\scriptsize exact $\oplus$ summ.};
+
+% query + output + internal arrows
+\node[font=\footnotesize] (q) at (5.35,0.40) {query $q$};
+\draw[->, line width=0.65pt] (q) -- (b1);
+\node[font=\footnotesize] (o) at (8.40,0.40) {output};
+\draw[->, line width=0.65pt] (mrg.north) -- (o);
+\draw[->, black!45, line width=0.5pt] (idxlab.east) -- (b1.west);
+\draw[->, hstaorange!90!black, line width=0.65pt] (b1.east) -| node[pos=0.35, above, font=\tiny, text=hstaorange!90!black] {summaries} (mrg.north);
+\draw[->, hstablue!90!black, line width=0.65pt] (b1.south) -- (cache.north);
+\draw[->, hstablue!90!black, line width=0.65pt] (cache.east) -| node[pos=0.38, below, font=\tiny, text=hstablue!90!black] {exact pages} (mrg.south);
+
+% --- slow tier (NVMe SSD)
+\node[tier, fill=black!2, minimum width=9.6cm, minimum height=1.32cm, anchor=north west] (slow) at (0,-2.88) {};
+\node[anchor=north west, font=\footnotesize\bfseries] at (0.14,-2.95) {Disk (NVMe SSD)};
+\node[anchor=north east, font=\scriptsize, text=black!60] at (9.46,-2.97) {full KV, fixed 32\,KB leaf pages (112\,GiB @ 1M)};
+
+\foreach \i in {0,...,25} {
+  \pgfmathsetmacro{\xx}{0.45+\i*0.348}
+  \ifnum\i=6 \node[hot] (p\i) at (\xx,-3.80) {};
+  \else\ifnum\i=14 \node[hot] (p\i) at (\xx,-3.80) {};
+  \else\ifnum\i=18 \node[hot] (p\i) at (\xx,-3.80) {};
+  \else \node[page] (p\i) at (\xx,-3.80) {};
+  \fi\fi\fi
+}
+
+% fetch arrows from selected disk pages up to cache
+\draw[->, hstablue!90!black, line width=0.7pt] (p6.north) .. controls (2.5,-2.55) and (4.4,-2.55) .. (cache.south west);
+\draw[->, hstablue!90!black, line width=0.7pt] (p14.north) -- (cache.south);
+\draw[->, hstablue!90!black, line width=0.7pt] (p18.north) .. controls (6.7,-2.60) and (6.1,-2.50) .. (cache.south east);
+\node[font=\tiny, text=hstablue!90!black, anchor=west] at (6.75,-2.54) {\textbf{2} fetch selected leaves};
+\end{tikzpicture}

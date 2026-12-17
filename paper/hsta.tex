@@ -1,419 +1,693 @@
-\documentclass[11pt]{article}
+\documentclass[10pt,letterpaper]{article}
 
-\usepackage[margin=0.95in]{geometry}
+\usepackage[margin=0.88in]{geometry}
 \usepackage[T1]{fontenc}
-\usepackage{lmodern}
-\usepackage{microtype}
-\usepackage{amsmath,amssymb,amsthm}
+\usepackage{amsmath,amsthm}
 \usepackage{mathtools}
+\usepackage{newtxtext,newtxmath}
+\usepackage{microtype}
 \usepackage{booktabs}
 \usepackage{array}
 \usepackage{tabularx}
+\usepackage{multirow}
 \usepackage{graphicx}
+\usepackage{subcaption}
 \usepackage{algorithm}
 \usepackage{algpseudocode}
-\usepackage{xcolor}
+\usepackage[dvipsnames]{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,decorations.pathreplacing,calc,fit,backgrounds}
+\usepackage[most]{tcolorbox}
+\usepackage{enumitem}
+\usepackage[section]{placeins}
+\usepackage{pifont}
 \usepackage[numbers,sort&compress]{natbib}
-\usepackage[colorlinks=true,linkcolor=blue!55!black,citecolor=blue!55!black,urlcolor=blue!55!black]{hyperref}
+\usepackage[colorlinks=true,linkcolor=hstablue,citecolor=hstablue,urlcolor=hstablue]{hyperref}
 \usepackage[capitalize,noabbrev]{cleveref}
+
+\definecolor{hstablue}{HTML}{0072B2}
+\definecolor{hstaorange}{HTML}{E69F00}
+\definecolor{hstagreen}{HTML}{009E73}
+\definecolor{hstaverm}{HTML}{D55E00}
+
+\setlist{itemsep=1.5pt,topsep=3pt,parsep=0pt,leftmargin=1.3em}
+\setlength{\abovecaptionskip}{4pt}
+\setlength{\belowcaptionskip}{2pt}
+\setlength{\textfloatsep}{9pt plus 2pt minus 2pt}
+\emergencystretch=1.5em
+\captionsetup{font=small,labelfont=bf}
 
 \newtheorem{theorem}{Theorem}
 \newtheorem{proposition}[theorem]{Proposition}
-\newtheorem{corollary}[theorem]{Corollary}
 \theoremstyle{definition}
 \newtheorem{definition}[theorem]{Definition}
-\theoremstyle{remark}
-\newtheorem{remark}[theorem]{Remark}
+
+\newtcolorbox{takeaway}[1][]{enhanced, colback=hstablue!5, colframe=hstablue!70!black, boxrule=0.5pt,
+  arc=2pt, left=6pt, right=6pt, top=3.5pt, bottom=3.5pt, fontupper=\small, title={#1},
+  fonttitle=\small\bfseries, coltitle=white, colbacktitle=hstablue!80!black, attach title to upper={\ \ }}
 
 \newcommand{\R}{\mathbb{R}}
 \newcommand{\E}{\mathbb{E}}
 \newcommand{\Var}{\operatorname{Var}}
+\newcommand{\tr}{\operatorname{tr}}
 \newcommand{\lse}{\operatorname{LSE}}
 \newcommand{\clamp}{\operatorname{clamp}}
-\newcommand{\softmax}{\operatorname{softmax}}
 \newcommand{\diag}{\operatorname{diag}}
-\newcommand{\norm}[1]{\left\|#1\right\|_2}
+\newcommand{\norm}[1]{\lVert#1\rVert}
+\newcommand{\cmark}{\textcolor{hstagreen}{\ding{51}}}
+\newcommand{\xmark}{\textcolor{hstaverm}{\ding{55}}}
+\newcommand{\pmark}{\textcolor{hstaorange}{$\circ$}}
+\newcommand{\code}[1]{\texttt{\small #1}}
 
-\title{\textbf{HSTA: Hierarchical Summary-Tree Attention with Differentiable Adaptive Budgets and Moment-Matched Far-Field Corrections}}
+\title{\vspace{-2.0em}\textbf{HSTA: Hierarchical Summary-Tree Attention}\\[3pt]
+\large Query-Metric Exact-Partition Trees for Disk-Backed Long-Context KV Caches}
 
-\author{
-  uchebnick \\
-  \texttt{uuuchebnick@gmail.com} \\
-  \url{https://github.com/uchebnick/HSTA}
-}
-
-\date{December 2026}
+\author{uchebnick \quad---\quad \texttt{uuuchebnick@gmail.com} \quad---\quad \url{https://github.com/uchebnick/HSTA}}
+\date{\vspace{-1.2em}December 2026\vspace{-1.0em}}
 
 \begin{document}
-\sloppy
 \maketitle
 
 \begin{abstract}
-Long-context Transformer inference and training face a dual bottleneck: quadratic or linear KV-scan latency when reading $N$ cached keys, and softmax normalizer distortion when sparse selectors prune non-selected tokens outright. We introduce \textbf{HSTA (Hierarchical Summary-Tree Attention)}, a sublinear, exact-partition, end-to-end differentiable attention mechanism implemented in PyTorch, C++20 SIMD, and architecture-dispatched CUDA (\texttt{sm\_80}/\texttt{sm\_89}). HSTA organizes each layer's cached keys and values into a balanced $F$-ary centroid tree, traverses $\mathcal{O}(B F \log_F(N/L))$ metadata nodes top-down to expand only selected leaf pages exactly, and folds every unexpanded subtree back into the attention denominator and numerator as a weighted summary term so that every context token is accounted for \emph{exactly once}.
+Long-context Transformer decoding is bounded by KV-cache capacity and bandwidth: even a 0.6B-parameter model (\code{Qwen3-0.6B}, bf16) requires \textbf{112\,GiB} of keys and values at one million tokens. NVMe storage easily holds this cache, yet dense attention must stream all of it on every token. We introduce \textbf{HSTA (Hierarchical Summary-Tree Attention)}, a sublinear, exact-partition, end-to-end differentiable attention operator designed so the KV cache can live on disk while only a compact tree index ($\mathbf{1.69\%}$ of KV bytes; 1.90\,GiB at 1M tokens) stays resident in fast memory.
 
-To eliminate the systematic partition underestimation ($\Delta\log Z$) and tilted-value bias of naive mean summaries without adding traversal work, we derive two clamped moment-matched far-field corrections: a second-order Gaussian cumulant mass term capped by each node's Cauchy--Schwarz radial bound (\textbf{Fix~A}, with analytical Clarke subgradients), and a rank-$r$ value-key cross-covariance SVD correction (\textbf{Fix~B}, including a single-probe normalizer-recovery trick compatible with fused SDPA), alongside mass-preserving learned sub-summaries (\textbf{Fix~E}). We further equip HSTA with differentiable query-conditioned read budgets trained via soft leaf gates, straight-through clamps, and an unbiased leaf-request penalty, all executed by a two-block split CUDA engine (\emph{Block~1 Traversal $\rightarrow$ Stage~1.5 Tiered Page Table $\rightarrow$ Block~2 Flash-Style Leaf Worker}) with recomputing $d\lse$ backward and Lean~4 tensor-level PTX specifications. Across real 16K \texttt{Qwen3.5-0.8B} KV dumps (17,040 query rows), Fix~A+B reduces median relative output error by \textbf{33.6\%} ($0.1934 \to 0.1285$) and cuts normalizer drift $|\Delta\log Z|$ by \textbf{42.5\%}. On an NVIDIA RTX~6000 Ada (\texttt{sm\_89}), \texttt{split\_cuda} achieves up to \textbf{202.27$\times$} theoretical arithmetic reduction, keeps training forward+backward latency nearly invariant from $N=8\text{K}$ ($1.941\,\text{ms}$) to $131\text{K}$ ($2.218\,\text{ms}$), maintains flat $0.70\,\text{ms}$ single-query latency, compiles with zero register spills, and passes $295/295$ CUDA parity checks and $400/400$ CPU tests.
+We first analyze the \emph{geometry} of indexing attention keys and show why standard spatial structures fail: the optimal key partition rotates continuously with the query $q$, Euclidean ball bounds are $6.6$--$12.1\times$ looser than true directional extents (leaving $99.5$--$100\%$ of leaves unprunable), unbalanced $k$-means and spherical dot-product balls produce catastrophic page skew (up to 4{,}978 tokens in one leaf, 9--27\% empty leaves), and asymmetric MIPS lifts push 22.3\% of root principal-component energy into a query-orthogonal norm coordinate. We prove that minimizing expected within-cluster logit variance over queries with second moment $M=\E[qq^\top]$ is \emph{exact-equivalent} to Euclidean variance minimization in the whitened space $Tk=M^{1/2}k$ (\code{qcov}), and adopt balanced binary median bisection (optionally grouped to fanout $F$) as a conscious trade-off for fixed-size 32\,KB disk pages, pairing it with beam search and exact-partition summaries so unopened half-spaces are never discarded.
+
+On real held-out \code{Qwen3-0.6B} KV states (114{,}688 query rows across $N{=}8\text{K}$ and $16\text{K}$), \code{qcov} cuts within-cluster logit variance by \textbf{38\%}, reduces wrong-half-space attention mass by \textbf{5.8$\times$} ($37.0\%\to 6.4\%$), beats Quest ($2.1$--$2.5\times$ lower median error at 1{,}024 tokens) and even \emph{oracle} contiguous-page selection ($0.078$ vs.\ $0.108$ at 8K; $0.126$ vs.\ $0.149$ at 16K) while scoring $3.2\times$ fewer candidates at 16K (80 vs.\ 256). Dropped training-free into all 28 layers of \code{Qwen3-0.6B} ($N{=}8\text{K}$), \code{HSTA qcov} ($F{=}16$) achieves the lowest perplexity at 512 tokens (\textbf{5.76} vs.\ Quest 5.82, StreamingLLM 9.44; dense 4.45) and matches Quest within 0.04--0.09 PPL at 1K--2K. On a real NVMe-backed \code{TieredLeafStore} at 16K context (512 autoregressive steps, \code{F\_NOCACHE}, bit-exact parity), a 12.5\% resident cache achieves a \textbf{92.9\%} LRU hit rate and cuts steady-state disk reads by \textbf{309$\times$}. On \code{Qwen3.5-0.8B} 16K dumps, our clamped moment-matched summary corrections (\emph{Fix~A+B}) cut median error by \textbf{33.6\%} and $|\Delta\log Z|$ by \textbf{42.5\%}. On an RTX~6000 Ada, zero-spill CUDA kernels keep training latency nearly flat from 8K (1.94\,ms) to 128K (2.22\,ms; $202\times$ fewer ops).
 \end{abstract}
+
+\begin{figure}[h]
+  \centering
+  \begin{minipage}[c]{0.62\textwidth}\centering
+    \resizebox{\linewidth}{!}{\input{figures/tikz_hierarchy.tex}}
+  \end{minipage}\hfill
+  \begin{minipage}[c]{0.36\textwidth}\centering
+    \includegraphics[width=\linewidth]{figures/fig_teaser_plot.pdf}
+  \end{minipage}
+  \caption{\textbf{HSTA in one picture.} \emph{Left:} full KV pages live in leaf order on NVMe SSD; only the balanced tree index (1.69\% of bf16 KV for $L{=}64, F{=}16$) and a small LRU leaf cache stay in fast memory. A query \textbf{(1)} descends the index in $O(BF\log N)$, \textbf{(2)} fetches only selected leaf pages, and \textbf{(3)} merges them with summary terms covering all remaining tokens exactly once. \emph{Right:} RTX~6000 Ada bf16 latency. A $16\times$ longer context adds only 14\% latency to HSTA's training step; dense SDPA grows linearly and hits its mask limit at 64K.}
+  \label{fig:teaser}
+\end{figure}
 
 % ==============================================================================
 \section{Introduction}
 \label{sec:intro}
 
-Exact attention over a cached context of $N$ key--value pairs requires $\mathcal{O}(N D)$ memory traffic and $\mathcal{O}(N(D+D_v))$ arithmetic per query row, turning KV-cache bandwidth into the dominant runtime cost in long-context generation and multi-query context probing \cite{dao2024flashattention2}. Sparse attention methods attempt to break this scaling by attending only to a selected subset of $B \ll N$ tokens or pages \cite{zhang2023h2o,xiao2024streamingllm,tang2024quest,lu2025moba}. However, flat top-$k$ selectors face three fundamental obstacles:
+Long-context Transformer inference is bounded by KV-cache memory and bandwidth, not arithmetic. Every generated token reads all $N$ cached key--value pairs. For \code{Qwen3-0.6B} (28 layers, 8 KV heads, $D{=}128$), each token consumes 114{,}688 bytes in bf16: \textbf{14.0\,GiB at 128K tokens and 112.0\,GiB at 1M tokens}. NVMe SSDs hold hundreds of gigabytes cheaply, yet dense attention cannot use them because streaming the entire cache once per token is orders of magnitude too slow.
+
+To make disk-backed KV caches practical, an attention operator must satisfy four simultaneous constraints:
 \begin{enumerate}
-  \item \textbf{Linear selection cost.} Page-level or block-level selectors such as Quest \cite{tang2024quest} and MoBA \cite{lu2025moba} still score all $\mathcal{O}(N/L)$ block summaries per query row, yielding $\mathcal{O}(N/L)$ selector cost as $N$ grows into hundreds of thousands of tokens.
-  \item \textbf{Normalizer distortion from hard pruning.} Dropping unselected tokens alters the softmax partition function $Z(q) = \sum_{t=1}^N \exp(\beta q^\top k_t)$, inflating entropy mistakes and miscalibrating multi-branch merges with local sliding windows or attention sinks.
-  \item \textbf{Static budgets and limited differentiability.} Fixed top-$k$ budgets spend identical reads on trivial and complex queries, while non-differentiable hard pruning prevents joint fine-tuning of query projections and adaptive read-allocation heads.
+  \item \textbf{Tiny resident index, sublinear selection.} Only a few percent of the cache may stay in fast memory, and finding which pages to read must cost $O(\log N)$ rather than scanning all $N/L$ pages as in Quest~\cite{tang2024quest} or MoBA~\cite{lu2025moba}.
+  \item \textbf{Tiny, fixed-size exact reads.} Each query may fetch only a handful of fixed-size, contiguous disk pages (e.g., 64 tokens = 32\,KB), with no unbalanced mega-clusters or wasted I/O.
+  \item \textbf{Calibrated softmax mass.} Unread tokens carry substantial attention weight (36--61\% on real 16K caches; \cref{fig:mass}). Dropping them distorts the partition function $Z(q)$, breaking diffuse heads and log-sum-exp merges with local sliding windows.
+  \item \textbf{Inner-product fidelity as $q$ varies.} Unlike Euclidean nearest-neighbor search, attention evaluates $q^\top k$ across queries whose direction changes continuously, shifting both the optimal cluster boundaries and each cluster's effective centroid.
 \end{enumerate}
 
-We address all three challenges with \textbf{Hierarchical Summary-Tree Attention (HSTA)}. HSTA builds a balanced $F$-ary centroid tree over each layer's cached KV pairs once per context, stores internal metadata in compact contiguous tables ($<1.7\%$ of the KV payload size for leaf size $L=64, F=16$), and executes a top-down beam search during query evaluation. Crucially, whenever a candidate node is scored and not expanded, it is emitted as a weighted summary term carrying $\log n_A$ (log member count) into the exact same softmax as the kept leaves. This guarantees \textbf{exact partition completeness} (\cref{thm:partition}): every token $t \in \{1,\dots,N\}$ contributes once, either exactly or through its unique unexpanded ancestor, smoothly interpolating between logarithmic sparse reads and full exact attention.
+\textbf{HSTA} meets all four requirements. It partitions cached keys once per context by \emph{balanced binary median bisection} in the whitened query-covariance metric (\code{qcov}), permutes K/V into contiguous fixed-size leaf pages for NVMe/GPU access, and optionally groups $\log_2 F$ binary levels into an $F$-ary tree. At query time, a top-down beam search opens only the top $b_\ell$ nodes at each level and emits \emph{every unopened candidate} as a weighted summary term inside the same softmax (\cref{fig:traversal}). Because every token is accounted for once, unread subtrees are never dropped, and closed-form moment-matched corrections (\emph{Fix~A} and \emph{Fix~B}) remove their bias without adding traversal steps.
 
-Concurrently with our development, hierarchical tree-based sparse attention has gained rapid momentum, notably \emph{RecSA} \cite{wang2026recsa}, \emph{HiSparse} \cite{xie2026hisparse}, and \emph{Treecode Attention (BIRCH-TC)} \cite{bramas2026treecode}. Unlike decoding-only training-free treecodes \cite{bramas2026treecode} or first-order mean trees \cite{wang2026recsa}, HSTA is designed from the ground up as a \emph{differentiable, end-to-end trainable operator} with analytical moment-matched far-field corrections, query-conditioned adaptive budgets, and an explicit two-block split execution architecture tailored for both resident HBM and NVMe/SSD-tiered KV caches.
-
-\paragraph{Contributions.}
+\begin{takeaway}[Core contributions.]
 \begin{itemize}
-  \item \textbf{Exact-Partition Tree Attention \& Moment-Matched Corrections (\cref{sec:hsta,sec:corrections}).} We prove partition completeness and show why first-order mean summaries suffer Jensen mass underestimation ($2.49$~nats weighted mean, up to $10.82$~nats on real 16K LLM dumps). We introduce clamped second-order Gaussian cumulant logits (\textbf{Fix~A}), clamped rank-$r$ value-key cross-covariance corrections (\textbf{Fix~B}) with a single-probe SDPA normalizer-recovery trick, and mass-preserving learned sub-summaries (\textbf{Fix~E}).
-  \item \textbf{Differentiable Adaptive Read Budgets (\cref{sec:budgets}).} We formulate per-(layer, KV-head) learned budgets $B(N)\exp(\clamp(w^\top q + b, -\log 4, \log 8))$ trained end-to-end with soft leaf gates, straight-through clamps, and a de-biased requested-leaf penalty.
-  \item \textbf{Two-Block Split Engine \& Tiered Paging (\cref{sec:engine}).} We decouple sublinear Block~1 traversal from Block~2 tiled online-softmax leaf workers via a chunk-deduplicated \texttt{LeafStore} (\texttt{ResidentLeafStore} and LRU \texttt{TieredLeafStore}), supporting arbitrary $d\lse$ backward passes for hybrid near+far attention across CUDA (\texttt{sm\_80}/\texttt{sm\_89}), C++20 SIMD (\texttt{AVX2}/\texttt{NEON}), and pure PyTorch.
-  \item \textbf{Zero-Spill CUDA Kernels \& Lean~4 PTX Specifications (\cref{sec:verify,sec:experiments}).} We pair 1-warp-per-row CUDA kernels (zero register spills in \texttt{ptxas -v}) with Lean~4 tensor-level PTX specifications, verify $295/295$ CUDA and $400/400$ CPU tests, demonstrate $1.941 \to 2.218\,\text{ms}$ flat scaling from $N=8\text{K}$ to $131\text{K}$ ($202.27\times$ ops reduction) on RTX~6000 Ada, and validate $-33.6\%$ error reduction on real LLM KV states.
+  \item \textbf{Geometry of attention indexing (\cref{sec:geometry}).} Theoretical and empirical analysis of why Euclidean centroid trees, Euclidean/dot-product balls, and asymmetric MIPS lifts fail on real LLM KV caches, together with an exact optimality theorem for the \code{qcov} metric (\cref{thm:qcov}) and an explicit accounting of the balanced binary-tree trade-off.
+  \item \textbf{Exact-partition traversal \& moment-matched summaries (\cref{sec:hsta,sec:corrections,sec:budgets}).} Proof of exact partition completeness (\cref{thm:partition}), clamped second-order mass (\emph{Fix~A}) and rank-$r$ value--key covariance (\emph{Fix~B}) corrections, mass-preserving learned sub-summaries (\emph{Fix~E}), and differentiable query-conditioned budgets (\code{hsta:head}). We also explain---and measure---why \code{qcov} slabs create off-diagonal cancellation that interacts with diagonal Fix~A.
+  \item \textbf{Disk-ready split engine \& kernels (\cref{sec:engine}).} Decoupled Block~1 / Stage~1.5 (\code{TieredLeafStore}) / Block~2 execution with $d\lse$ backward, zero-spill CUDA kernels (\code{sm\_80}/\code{sm\_89}), SIMD CPU paths, and Lean~4 invariant specifications.
+  \item \textbf{Empirical validation (\cref{sec:experiments}).} Held-out \code{Qwen3-0.6B} geometry and baseline benchmarks across 8K and 16K (114{,}688 rows, beating Quest and oracle contiguous-page selection), end-to-end training-free perplexity across all 28 layers, real NVMe disk-backed decoding ($99$--$2{,}699\times$ I/O reduction), \code{Qwen3.5-0.8B} ablations, and RTX~6000 Ada scaling to 128K.
 \end{itemize}
+\end{takeaway}
 
 % ==============================================================================
-\section{Related Work}
+\section{Related work}
 \label{sec:related}
 
 \begin{table}[t]
 \centering
-\caption{Comparison of HSTA with recent sparse, tree-based, and hierarchical KV-cache attention methods.}
+\caption{\textbf{Comparison with sparse, tree-based, and offloaded KV-cache attention.} ``Unread mass'' describes how tokens outside the exact read set enter the softmax. ``Fixed pages'' indicates whether clusters have uniform size for aligned NVMe/GPU paging.}
 \label{tab:related}
 \small
-\setlength{\tabcolsep}{4pt}
+\setlength{\tabcolsep}{3.8pt}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{@{}lcccccc@{}}
 \toprule
-Method & Selection Cost & Unselected Mass & Far-Field Order & Adaptive Budget & End-to-End Bwd & Tiered Paging / Formal Spec \\
+Method & Selector cost & Unread mass & Far-field order & Fixed pages & Trainable / $d\lse$ & Off-HBM KV \\
 \midrule
-StreamingLLM \cite{xiao2024streamingllm} / H2O \cite{zhang2023h2o} & $\mathcal{O}(1)$--$\mathcal{O}(N)$ & Dropped & --- & Static & No & No / No \\
-Quest \cite{tang2024quest} / MoBA \cite{lu2025moba} & $\mathcal{O}(N/L)$ & Dropped & --- & Fixed top-$k$ & MoBA only & Page-level / No \\
-NSA \cite{yuan2025nsa} & $\mathcal{O}(N/L)$ & Coarse blk & 1st (mean/MLP) & Fixed top-$k$ & Yes & No / No \\
-HiSparse \cite{xie2026hisparse} & Indexer-agnostic & Exact/top-$k$ & --- & Fixed / indexer & Serving only & CPU--GPU prefetch / No \\
-RecSA \cite{wang2026recsa} & $\mathcal{O}(\log N)$ & Summary & 1st (mean) & Fixed beam & Pretrain/train & No / No \\
-BIRCH-TC \cite{bramas2026treecode} & $\mathcal{O}(\log N)$ & Multipole & 2nd (Stein quad.) & Norm / heuristic & Decode-only & No / No \\
+StreamingLLM~\cite{xiao2024streamingllm}, H2O~\cite{zhang2023h2o} & $O(1)$--$O(N)$ & dropped & --- & \cmark & \xmark & \xmark \\
+Quest~\cite{tang2024quest}, MoBA~\cite{lu2025moba} & $O(N/L)$ & dropped & --- & \cmark & MoBA only & \pmark \\
+NSA~\cite{yuan2025nsa} & $O(N/L)$ & separate branch & 1st (mean/MLP) & \cmark & \cmark & \xmark \\
+Squeezed Attn.~\cite{hooper2024squeezed} & hierarchical & dropped & --- & \xmark\ ($k$-means) & \xmark & \pmark \\
+RetrievalAttn.~\cite{liu2024retrievalattention}, HiSparse~\cite{xie2026hisparse} & ANN / indexer & dropped & --- & \pmark & \xmark & \cmark\ (RAM) \\
+RecSA~\cite{wang2026recsa} & $O(\log N)$ & summary & 1st (mean) & \cmark & \cmark & \xmark \\
+BIRCH-TC~\cite{bramas2026treecode} & $O(\log N)$ & multipole & 2nd (Stein) & \xmark\ (CF-tree) & \xmark & \xmark \\
 \midrule
-\textbf{HSTA (Ours)} & $\mathcal{O}(\log N)$ & \textbf{Exact part.} & \textbf{2nd + rank-$r$ VC} & \textbf{Learned / mass} & \textbf{Yes (+$d\lse$)} & \textbf{Tiered LRU + Lean~4 PTX} \\
+\textbf{HSTA (ours)} & $O(\log N)$ & \textbf{exact partition} & \textbf{2nd + rank-$r$ VC} & \textbf{\cmark\ (exact)} & \textbf{\cmark\ (+$d\lse$)} & \textbf{\cmark\ (NVMe/LRU)} \\
 \bottomrule
 \end{tabular}}
 \end{table}
 
-\paragraph{Block-Sparse and Page-Selection Attention.}
-H2O \cite{zhang2023h2o} and StreamingLLM \cite{xiao2024streamingllm} evict KV entries using attention-history heuristics or fixed sink+window patterns, sacrificing recall when evicted context becomes relevant later. Quest \cite{tang2024quest} retains all KV pages and estimates upper bounds from per-page coordinate min/max envelopes, while MoBA \cite{lu2025moba} and DeepSeek NSA \cite{yuan2025nsa} select contiguous blocks via block means or trained gating projections. However, flat block indexing still scales linearly $\mathcal{O}(N/L)$ in the selector, and Quest/MoBA discard unselected blocks entirely rather than preserving their softmax mass.
+\paragraph{Eviction and flat page selection.} H2O~\cite{zhang2023h2o} and StreamingLLM~\cite{xiao2024streamingllm} permanently drop KV entries via history scores or sink+window heuristics. Quest~\cite{tang2024quest} retains all pages and scores per-page coordinate min/max bounds; MoBA~\cite{lu2025moba} and NSA~\cite{yuan2025nsa} select contiguous blocks via trained gates. All still pay $O(N/L)$ selector cost per query, and contiguous pages scatter high-attention tokens across many blocks. Quest and MoBA also drop unread mass; NSA keeps a compressed branch, but outside the sparse branch's softmax denominator.
 
-\paragraph{Tree-Based and Multipole Attention.}
-Closest to our formulation are \emph{RecSA} \cite{wang2026recsa} and \emph{Treecode Attention (BIRCH-TC)} \cite{bramas2026treecode}. RecSA builds a tree over the KV cache to achieve $\mathcal{O}(\log N)$ selection cost and represents unselected subtrees by mean-pooled nodes, enabling million-token extrapolation. However, RecSA relies solely on first-order mean summaries and fixed search budgets. Simultaneously, BIRCH-TC \cite{bramas2026treecode} adapts Barnes--Hut treecodes \cite{barnes1986hierarchical} to KV decoding with Stein-identity quadrupole far-field expansions and CUDA-graph Triton kernels, demonstrating strong training-free decoding speedups. HSTA differs in four fundamental dimensions: (i) full autograd training support with a recomputing $d\lse$ backward kernel and soft differentiable leaf gates; (ii) Cauchy--Schwarz-clamped Jensen bounds (\textbf{Fix~A}) paired with cross-covariance SVD value corrections (\textbf{Fix~B}) and learned sub-summaries (\textbf{Fix~E}); (iii) learned query-conditioned read budgets (\texttt{hsta:head}); and (iv) a decoupled Block~1 / Stage~1.5 / Block~2 split architecture with chunk-deduplicated CSR paging and Lean~4 formal PTX specifications.
+\paragraph{Vector-retrieval, clustering, and tree attention.} Squeezed Attention~\cite{hooper2024squeezed} clusters fixed-context keys offline with hierarchical $k$-means; RetrievalAttention~\cite{liu2024retrievalattention} runs ANN search over CPU-resident keys and observes the query--key distribution mismatch. Concurrently, RecSA~\cite{wang2026recsa} achieves $O(\log N)$ selection with first-order mean tree summaries, and BIRCH-TC~\cite{bramas2026treecode} adapts Barnes--Hut treecodes~\cite{barnes1986hierarchical} with second-order multipoles for training-free decoding. HSTA unifies four properties missing from these systems (\cref{tab:related}): (i) a query-covariance (\code{qcov}) balanced binary metric for exact fixed-size pages, (ii) clamped second-order + rank-$r$ value--key corrections inside a single exact-partition softmax, (iii) end-to-end differentiability with adaptive budgets and $d\lse$ backward, and (iv) a tiered NVMe/LRU split engine.
 
-\paragraph{Hierarchical KV-Cache Systems.}
-From a systems perspective, HiSparse \cite{xie2026hisparse} co-designs sparse attention serving with host-resident KV storage and fixed-footprint GPU prefetching. HSTA's Stage~1.5 \texttt{TieredLeafStore} plays a complementary role specifically for hierarchical tree traversal, grouping query chunks to deduplicate leaf page fetches and exposing hit/miss and reuse telemetry directly inside the PyTorch and CUDA split engine.
+\paragraph{MIPS reductions and spatial trees.} Classic MIPS-to-NNS reductions~\cite{bachrach2014speeding,shrivastava2014asymmetric,neyshabur2015symmetric} lift keys and queries asymmetrically into $\R^{D+m}$ so inner products become monotone in Euclidean distance, while ball trees~\cite{omohundro1989balltrees} prune via spherical bounds. \Cref{sec:geometry} shows mathematically and empirically why both break down for high-dimensional softmax attention.
+
+% ==============================================================================
+\section{Geometry of Attention Indexing}
+\label{sec:geometry}
+
+Why not index a KV cache with a standard $k$-means tree, a ball tree, or a MIPS reduction? Let $K\in\R^{N\times D}$, $V\in\R^{N\times D_v}$ be one KV head's cached keys and values, $q\in\R^D$ a query, and $\beta = D^{-1/2}$. Exact attention computes a \emph{softmax integral}, not a single Euclidean nearest neighbor:
+\begin{equation}
+  \operatorname{Attn}(q) = \frac{1}{Z(q)}\sum_{t=1}^{N} e^{\beta q^\top k_t}\, v_t, \qquad Z(q) = \sum_{t=1}^{N} e^{\beta q^\top k_t}.
+\end{equation}
+
+\subsection{The optimal tree structure rotates with $q$}
+
+For a single fixed query $q$, the iso-logit contours $\{k : q^\top k = c\}$ are parallel hyperplanes orthogonal to $q$. The ideal partition slices keys into slabs perpendicular to $q$: inside every slab, $\Var_{t\in A}(\beta q^\top k_t) = 0$, so its mean summary has \emph{zero} normalizer error (\cref{thm:partition}).
+
+As $q$ changes from query to query, however, those optimal slabs rotate with $q$. A \emph{static} disk-resident tree cannot be rebuilt per query; any fixed hyperplane is aligned with some queries and oblique to others. On real \code{Qwen3-0.6B} KV caches ($N{=}8{,}192$, layers $\{4,12,20\}$), the Adjusted Rand Index (ARI) between the ideal 16-slab partition for $q_1$ and that for $q_2$ drops monotonically from \textbf{0.138} at $\angle(q_1,q_2)\in[20^\circ,30^\circ]$ to \textbf{0.010} at $[80^\circ,90^\circ]$ (\cref{fig:centroid}b), and the bulk of real query pairs sit $40^\circ$--$80^\circ$ apart. No single query direction suffices.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig_geometry_whs.pdf}
+  \caption{\textbf{Tokens in the wrong half-space on real \code{Qwen3-0.6B} KV} ($N{=}8{,}192$, held-out legal doc, Layer~12 Head~0, projected onto the top-2 query-covariance eigenvectors $e_1,e_2$). \textbf{(a)} Under a standard Euclidean \code{keys} binary split, a rotated query $q_2$ (green arrow; dotted line shows iso-logit direction) has \textbf{59.8\%} of its true attention mass on the \emph{losing} side of the root centroid split (vermilion $\times$). \textbf{(b)} On the exact same keys and query $q_2$, a held-out \code{qcov} split rotates the boundary perpendicular to active queries, slashing wrong-side mass $40\times$ to \textbf{1.5\%}. \textbf{(c)} Across all 57{,}344 held-out query rows (7 layers $\times$ 2 domains), wrong-half-space mass rises sharply as $|\cos(q,u_{\mathrm{split}})|\to 0$. Background bars show query density: 79\% of \code{keys} queries sit in $[0,0.1]$, vs.\ 32\% for \code{qcov}.}
+  \label{fig:whs}
+\end{figure}
+
+\subsection{Why Euclidean centroid trees, Euclidean balls, and dot-product balls fail}
+
+Replacing exact attention with standard clustering runs into four coupled failures (quantified in \cref{tab:geometry}):
+
+\begin{itemize}
+  \item \textbf{Boundary error (wrong half-space).} A Voronoi split between $\mu_1,\mu_2$ places a boundary perpendicular to $\mu_1-\mu_2$, ignoring which directions $q$ actually probes. Whenever $q$ is nearly orthogonal to $\mu_1-\mu_2$, the high-logit half-space $\{k : q^\top k > \tau\}$ slices diagonally across the boundary (\cref{fig:whs}a). On \code{Qwen3-0.6B}, 79\% of queries under \code{keys} and 72\% under Euclidean $k$-means have $|\cos(q,u_{\mathrm{split}})| < 0.1$, leaving \textbf{37.0\%} and \textbf{33.4\%} of true attention mass in the \emph{wrong half-space} at the very first split (\cref{fig:whs}c).
+  \item \textbf{Shifting effective centroids.} Inside any static cluster $A$, the softmax-tilted effective centroid
+  \begin{equation}
+    \mu_A^*(q) = \frac{\sum_{t\in A} e^{\beta q^\top k_t} k_t}{\sum_{t\in A} e^{\beta q^\top k_t}} \approx \mu_A + \beta \Sigma_A q
+  \end{equation}
+  moves continuously across the cluster as $q$ rotates (\cref{fig:centroid}a). Empirically, the median drift $\norm{\mu_A^*(q)-\mu_A}/r_A$ is \textbf{0.351} on \code{keys} and \textbf{0.352} on $k$-means (and value drift is $0.278\,\rho_A$). The cosine between drift directions $\mu_A^*(q_1)-\mu_A$ and $\mu_A^*(q_2)-\mu_A$ falls from \textbf{+0.617} ($15^\circ$--$30^\circ$) to \textbf{+0.041} ($90^\circ$--$105^\circ$; \cref{fig:centroid}b).
+  \item \textbf{Euclidean ball-bound collapse.} A ball tree~\cite{omohundro1989balltrees} bounds logits via Cauchy--Schwarz: $|q^\top(k_t-\mu_A)| \le \norm{q}\,r_A$, where $r_A = \max_{t\in A}\norm{k_t-\mu_A}$. Because real LLM clusters are strongly anisotropic, $r_A$ is inflated by spread orthogonal to $q$. Across our 7 layers, $\beta\norm{q}r_A$ exceeds the true directional half-width $\max_{t\in A}\beta|q^\top(k_t-\mu_A)|$ by \textbf{6.64$\times$} on \code{keys}, \textbf{6.78$\times$} on $k$-means, \textbf{9.83$\times$} on spherical dot-product balls, and \textbf{12.09$\times$} on \code{qcov} (p90 up to \textbf{18.29$\times$}). Consequently, \textbf{99.5--100.0\% of all leaves} have Euclidean upper bounds exceeding the 64th-largest true logit---exact ball-tree pruning fails completely.
+  \item \textbf{Severe page imbalance.} Unbalanced recursive 2-means (\code{kmeans}) produces leaf sizes spanning \textbf{0--876} tokens ($\text{CV}{=}0.93$, \textbf{9.0\%} empty). Switching to recursive spherical/cosine 2-means (\emph{dot-product balls}, assigning keys by $\arg\max_c \hat k^\top \hat c$) makes skew far worse because real LLM keys concentrate inside a narrow cone: leaf sizes explode to \textbf{0--4{,}978} tokens (one leaf holds 61\% of an 8K context; $\text{CV}{=}1.69$, \textbf{27.3\%} empty). Requesting 8 leaves (nominally 512 tokens) actually reads \textbf{722.4} tokens (+41\%) under $k$-means and \textbf{892.1} (+74\%) under dot-product balls---breaking fixed-size NVMe pages, GPU warp load balance, and predictable memory budgets (\cref{fig:centroid}c).
+\end{itemize}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig_centroid_shift_balls.pdf}
+  \caption{\textbf{Centroid structure shifts with $q$, while unbalanced balls blow up read budgets} (real \code{Qwen3-0.6B}, $N{=}8{,}192$). \textbf{(a)} Three Euclidean $k$-means clusters (Layer~12 Head~0) with p95 2D radii (dotted circles), static centroids $\mu_A$ (black squares), and softmax-tilted centroids $\mu_A^*(q_i)$ for three real queries $q_1,q_2,q_3$. \textbf{(b)} As $\angle(q_1,q_2)$ increases, both the cosine between centroid shifts $\Delta\mu_i = \mu_A^*(q_i)-\mu_A$ and the ARI of ideal 16-slab partitions collapse toward zero. \textbf{(c)} Median output error vs.\ \emph{actual} exact tokens read for nominal budgets 512 and 1{,}024 (dotted vertical lines). Unbalanced $k$-means and dot-product balls overshoot the budget substantially yet still lose to balanced \code{qcov}.}
+  \label{fig:centroid}
+\end{figure}
+
+\subsection{Why asymmetric MIPS transformations do not fit}
+
+Standard MIPS reductions map keys and queries asymmetrically into $\R^{D+1}$, most commonly via the spherical lift~\cite{bachrach2014speeding,neyshabur2015symmetric} (or ALSH~\cite{shrivastava2014asymmetric}):
+\begin{equation}
+  \phi_K(k) = \Big(k,\; \sqrt{M_{\max}^2 - \norm{k}_2^2}\Big), \qquad \phi_Q(q) = (q,\; 0), \qquad M_{\max} = \max_{t}\norm{k_t}_2,
+\end{equation}
+so that $\norm{\phi_Q(q)-\phi_K(k)}_2^2 = \norm{q}^2 + M_{\max}^2 - 2q^\top k$. Three structural mismatches make this unsuitable here:
+\begin{enumerate}
+  \item \textbf{Inert norm coordinate hijacks splits.} Every query has zero in coordinate $D{+}1$, yet outlier key norms (e.g., attention sinks) inflate $M_{\max}$ and make $\sqrt{M_{\max}^2-\norm{k}_2^2}$ carry large variance. On \code{Qwen3-0.6B}, \textbf{22.3\%} of the root top principal-component energy in $\R^{D+1}$ lands in coordinate $D{+}1$. Thus splits waste capacity orthogonal to every query: \textbf{81\%} of queries sit at $|\cos(q,u)|<0.1$, and \code{mips\_lift} yields error \textbf{0.856} at 512 tokens ($4.3\times$ worse than \code{qcov}).
+  \item \textbf{Nonlinearity breaks summary averaging.} Because $\phi_K$ is nonlinear, $\frac{1}{n_A}\sum_{t\in A}\phi_K(k_t) \neq \phi_K(\mu_A)$; lifted Euclidean centroids do not preserve the log-sum-exp mass or value linearity needed for exact-partition softmax.
+  \item \textbf{Top-$k$ objective vs.\ softmax integral.} MIPS preserves only rank order of $q^\top k$, not calibrated $Z(q)$, and any \emph{query-dependent} asymmetric transformation of the plane cannot be stored in a single offline disk index.
+\end{enumerate}
+
+\subsection{Mathematical justification of \code{qcov} and accuracy}
+
+Instead of transforming space per query, HSTA uses a single linear metric induced by the \emph{query distribution's} second-moment matrix $M = \E_q[qq^\top] \succeq 0$ (estimated once on held-out calibration queries per layer and KV head), with symmetric square root $T = M^{1/2}$.
+
+\begin{theorem}[Optimality of the \code{qcov} metric]
+\label{thm:qcov}
+Let $\mathcal{P} = \{A_1,\dots,A_m\}$ be any disjoint partition of $\{1,\dots,N\}$ with cluster means $\mu_A$ and covariances $\Sigma_A$, and let $q$ be drawn from a distribution with second moment $M = \E_q[qq^\top] = T^2$. Then the expected size-weighted within-cluster logit variance satisfies the exact identity
+\begin{equation}
+  \mathcal{L}_{\mathrm{logit}}(\mathcal{P}) \;\triangleq\; \E_q\!\left[\sum_{A\in\mathcal{P}} \frac{n_A}{N}\,\Var_{t\in A}(\beta q^\top k_t)\right] \;=\; \frac{\beta^2}{N}\sum_{A\in\mathcal{P}} n_A \tr(T\Sigma_A T) \;=\; \frac{\beta^2}{N}\sum_{A\in\mathcal{P}}\sum_{t\in A}\norm{T(k_t - \mu_A)}_2^2.
+  \label{eq:qcov}
+\end{equation}
+\end{theorem}
+
+\noindent The proof is three lines (\cref{app:proofs}). \Cref{thm:qcov} turns the inner-product partitioning problem directly into Euclidean clustering of \emph{whitened keys} $\tilde k_t = Tk_t$ (so queries become isotropic: $\E[(T^{-1}q)(T^{-1}q)^\top]=I$ on the support of $M$):
+\begin{itemize}
+  \item When $M = I$ (isotropic queries), \code{qcov} reduces to standard Euclidean \code{keys} splitting.
+  \item When $M = \bar q\bar q^\top$ (single deterministic query), \code{qcov} reduces to \code{qmean} (1D slabs perpendicular to $\bar q$, giving zero variance for $q=\bar q$, but high variance \textbf{6.479} across diverse queries).
+  \item For general anisotropic $M$, the top eigenvector of $T\Sigma_A T$ is the exact direction along which a binary split maximally reduces expected logit variance $\mathcal{L}_{\mathrm{logit}}$---and equivalently cuts perpendicular to the \emph{dot-product ellipsoids} $\{k : (k-\mu_A)^\top M (k-\mu_A)\le \rho^2\}$.
+\end{itemize}
+
+\begin{proposition}[Link to Jensen gap and normalizer accuracy]
+\label{prop:qcov_acc}
+For any unopened summary node $A$, define its Jensen gap $g_A(q) = \log\sum_{t\in A}e^{\beta q^\top k_t} - (\log n_A + \beta q^\top \mu_A)$ and logit diameter $\Delta_A(q) = \max_{t,t'\in A}\beta q^\top(k_t-k_{t'})$. Then
+\begin{equation}
+  0 \;\le\; g_A(q) \;\le\; \min\!\Big(\tfrac{1}{8}\Delta_A(q)^2,\; \beta\norm{q}r_A\Big), \qquad \text{and} \qquad \E_q[g_A(q)] = \tfrac{1}{2}\beta^2\tr(T\Sigma_A T) + O(\beta^3).
+\end{equation}
+\end{proposition}
+\noindent Thus minimizing $\mathcal{L}_{\mathrm{logit}}(\mathcal{P})$ via \code{qcov} directly minimizes the leading-order expected Jensen gap of every summary node! On \code{Qwen3-0.6B} (\cref{tab:geometry}), held-out \code{qcov} cuts true within-leaf logit variance by \textbf{38.1\%} ($5.998\to 3.712$), triples mean alignment $|\cos(q,u)|$ ($0.064\to 0.199$), reduces root wrong-half-space mass \textbf{5.8$\times$} ($37.0\%\to 6.4\%$), and drops tilted centroid drift from $0.351\,r_A$ to $0.268\,r_A$.
+
+\subsection{Balanced binary bisection: a conscious trade-off}
+
+HSTA builds the tree by recursively splitting each segment \emph{at the median} along the top principal direction of $T(k_t-\mu_A)$ (6 deterministic power iterations, vectorized across all heads) until leaves hold exactly $L$ tokens, then optionally merging every $\log_2 F$ levels bottom-up into an $F$-ary tree.
+
+\begin{itemize}
+  \item \textbf{What we gain.} Every leaf holds \emph{exactly} $L$ tokens ($\text{CV}{=}0.00$, 0 empty leaves; \cref{tab:geometry}), enabling fixed-size 32\,KB aligned NVMe pages, zero-gather contiguous layouts, predictable budgets, uniform GPU warps, and deterministic $O(ND\log(N/L))$ builds.
+  \item \textbf{What we pay.} The median falls in the \emph{densest} part of the projection, so greedy single-path traversal (\code{beam=1}) still loses \textbf{42.0\%} of attention mass by depth 4 on \code{qcov} (\textbf{79.0\%} on \code{keys}). HSTA neutralizes this boundary cost by combining (i) \code{qcov} alignment, (ii) beam width $b_\ell > 1$ (opening both halves whenever $q$ straddles a cut; dropping \code{qcov} error $4.1\times$ from $0.825$ at \code{beam=1} to $0.201$ at $b_0{=}8$), and (iii) exact-partition summaries so the unopened sibling is never discarded.
+  \item \textbf{Binary ($F{=}2$) vs.\ grouped ($F{=}16$).} Both share the exact same leaves. $F{=}2$ scores the fewest candidates per query (46 vs.\ 72 at $b{=}512$; 54 vs.\ 72 at $b{=}1{,}024$) and preserves fine-grained pruning at every hyperplane. $F{=}16$ collapses 4 binary levels into 1, cutting tree depth $3.5\times$ (7$\to$2 at 8K; 11$\to$3 at 128K), reducing upper-level index nodes ($\frac{16}{15}\times$ vs.\ $2\times$ leaves), and lowering error further ($0.201\to 0.150$ at 512; $0.125\to 0.078$ at 1{,}024) by deferring pruning decisions across 16 siblings simultaneously.
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Tree geometry comparison on held-out \code{Qwen3-0.6B} KV} ($N{=}8{,}192$, 7 layers $\times$ 2 unseen docs, 57{,}344 query rows; nominal $b{=}512$ = 8 leaves and $b{=}1{,}024$ = 16 leaves, mean summaries unless noted). \code{qcov}/\code{qmean} are fit strictly on disjoint calibration docs. ``Var$_{\text{true}}$'' is $\mathcal{L}_{\mathrm{logit}}$ (\cref{eq:qcov}); ``WHS'' is root wrong-half-space mass.}
+\label{tab:geometry}
+\small
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcrrccccccccc@{}}
+\toprule
+Geometry & Leaf $[{\min}..{\max}]$ & CV & Empty & Var$_{\text{true}}$ & $\frac{\text{Var}_{\text{true}}}{\text{Var}_{\text{diag}}}$ & WHS & Ball loose. & \multicolumn{2}{c}{Actual tok (512 / 1K)} & Scored (512/1K) & \multicolumn{2}{c}{Err.\ med (512 / 1K)} \\
+\midrule
+\code{keys} ($F{=}2$) & 64..64 & 0.00 & 0\% & 5.998 & 1.075 & 37.0\% & 6.64$\times$ & 512 & 1{,}024 & 46 / 54 & 0.911 & 0.685 \\
+\code{mips\_lift} ($\R^{D+1}$) & 64..64 & 0.00 & 0\% & 6.263 & 1.080 & 34.8\% & --- & 512 & 1{,}024 & 46 / 54 & 0.856 & 0.570 \\
+\code{kmeans} (Euclid.\ ball) & 0..876 & 0.93 & 9.0\% & 6.008 & 1.079 & 33.4\% & 6.78$\times$ & 722 & 1{,}300 & 44 / 51 & 0.375 & 0.287 \\
+\code{dot\_ball} (spherical) & 0..4{,}978 & 1.69 & 27.3\% & --- & --- & --- & 9.83$\times$ & 892 & 1{,}572 & 42 / 46 & 0.253 & 0.191 \\
+\code{qmean} (1D slabs) & 64..64 & 0.00 & 0\% & 6.479 & 0.829 & 5.7\% & --- & 512 & 1{,}024 & 46 / 54 & 0.306 & 0.195 \\
+\midrule
+\textbf{\code{qcov} ($F{=}2$)} & \textbf{64..64} & \textbf{0.00} & \textbf{0\%} & \textbf{3.712} & 0.844 & \textbf{6.4\%} & 12.09$\times$ & \textbf{512} & \textbf{1{,}024} & \textbf{46 / 54} & 0.201 & 0.125 \\
+\textbf{\code{qcov} ($F{=}16$)} & \textbf{64..64} & \textbf{0.00} & \textbf{0\%} & \textbf{3.712} & 0.844 & --- & 12.09$\times$ & \textbf{512} & \textbf{1{,}024} & 72 / 72 & \textbf{0.150} & \textbf{0.078} \\
+\bottomrule
+\end{tabular}}
+\end{table}
 
 % ==============================================================================
 \section{Hierarchical Summary-Tree Attention}
 \label{sec:hsta}
 
-Let $K \in \R^{H \times N \times D}$ and $V \in \R^{H \times N \times D_v}$ denote cached keys and values for $H$ key--value heads and context length $N$, and let $Q \in \R^{H \times C \times D}$ denote $C$ query rows per KV head (with grouped-query heads folded into the $C$ axis) with scaling $\beta = D^{-1/2}$. Exact scaled dot-product attention for row $(h, c)$ (omitting $(h, c)$ indices when clear) computes
+\paragraph{Node metadata and leaf layout.} After binary bisection and $F$-way grouping, \code{to\_leaf\_layout} permutes $K,V$ once into contiguous $[L,D]$ leaf pages, storing the inverse map \code{order}. Every node $A$ stores
 \begin{equation}
-  \operatorname{Attn}(q, K, V) = \sum_{t=1}^{N} \frac{\exp(\beta\, q^\top k_t)}{Z(q)}\, v_t, \qquad Z(q) = \sum_{t=1}^{N} \exp(\beta\, q^\top k_t).
+  n_A = |A|,\quad \mu_A = \frac{1}{n_A}\sum_{t\in A} k_t,\quad \bar v_A = \frac{1}{n_A}\sum_{t\in A} v_t,\quad r_A = \max_{t\in A}\norm{k_t-\mu_A}_2,\quad \sigma_A^2 = \diag(\Sigma_A),
 \end{equation}
-
-\subsection{Balanced Centroid Tree Construction and Leaf Layout}
-Given leaf capacity $L \ge 1$ and internal branching factor (fanout) $F \ge 2$, \texttt{build\_tree} partitions $\{1,\dots,N\}$ once per context and layer using balanced recursive binary bisection followed by bottom-up $F$-way grouping:
-\begin{enumerate}
-  \item \textbf{Recursive Balanced Splitting.} Starting from the full index set, segments are recursively split at their median along a chosen projection axis until each segment has size $\le L$. HSTA supports three split metrics: (a) \texttt{keys} (top right singular vector / principal component of centered keys), (b) \texttt{qmean} (projection onto the head's mean training query $\bar{q}_h$), and (c) \texttt{qcov} (principal component of keys under the query second-moment metric $\E[q_h q_h^\top]$).
-  \item \textbf{Contiguous Leaf Layout.} \texttt{to\_leaf\_layout} permutes $K$ and $V$ once into leaf order so that every leaf $\ell \in \{0,\dots,\lfloor N/L \rfloor - 1\}$ occupies a contiguous $[L, D]$ memory slice, eliminating gather copies during tiled leaf execution while storing the original token index map \texttt{GTree.order}.
-  \item \textbf{Bottom-Up Tree Aggregation.} Leaves (level $0$) are grouped $F$ at a time into upper levels $1, \dots, D_{\text{tree}}-1$ up to the root's children. For every node $A \subseteq \{1,\dots,N\}$, we record:
-  \begin{equation}
-    n_A = |A|, \qquad \mu_A = \frac{1}{n_A}\sum_{t \in A} k_t, \qquad \bar{v}_A = \frac{1}{n_A}\sum_{t \in A} v_t, \qquad r_A = \max_{t \in A} \norm{k_t - \mu_A},
-  \end{equation}
-  along with bottom-up exact upper-level radius bounds $r_A^{\text{up}} = \max_{c \in \operatorname{ch}(A)} (\norm{\mu_c - \mu_A} + r_c)$. Total node count is $M_{\text{all}} = \sum_{\ell=0}^{D_{\text{tree}}-1} M_\ell \approx \frac{N}{L}\frac{F}{F-1}$ (for $L=64, F=16$, only $1.67\%$ of $N$ rows).
-\end{enumerate}
-
-\subsection{Top-Down Traversal and Exact Partition Completeness}
-
-Given beam widths $\mathbf{b} = (b_{D_{\text{tree}}-1}, \dots, b_0)$ (top level first, leaves last), \cref{alg:traverse} traverses the tree independently per KV head and query row. At level $\ell$, every candidate node $A$ in the current candidate pool $\mathcal{C}_\ell$ is scored by
-\begin{equation}
-  s_A(q) = \beta\, q^\top \mu_A + \log n_A \quad (+ \text{optional Fix~A bias}).
-\end{equation}
-The top $b_\ell$ candidates form the kept set $\mathcal{K}_\ell$; at internal levels their children become $\mathcal{C}_{\ell-1}$, while at level $0$ the kept leaves $\mathcal{K}_0$ are scheduled for exact token reading. Crucially, \emph{every valid candidate $A \in \mathcal{C}_\ell \setminus \mathcal{K}_\ell$ is immediately emitted as a summary term} with logit $s_A(q)$ and value $\bar{v}_A$ (or online-accumulated into $(m_s, l_s, o_s)$).
-
-\begin{algorithm}[t]
-\caption{HSTA Top-Down Traversal and Exact Partition Accumulation (Single Query Row $q$)}
-\label{alg:traverse}
-\begin{algorithmic}[1]
-\Require Tree levels $\{\mathcal{L}_{D_{\text{tree}}-1}, \dots, \mathcal{L}_0\}$, beams $(b_{D_{\text{tree}}-1}, \dots, b_0)$, optional budget $R(q)$
-\State Initialize $\mathcal{C}_{D_{\text{tree}}-1} \gets \text{all nodes at top level}$, summary online state $(m_s, l_s, o_s) \gets (-\infty, 0, \mathbf{0})$
-\For{$\ell = D_{\text{tree}}-1$ \textbf{downto} $0$}
-  \State Score every $A \in \mathcal{C}_\ell$: $s_A \gets \beta\, q^\top \mu_A + \log n_A$ \Comment{Add $J_A(q)$ if \texttt{jensen\_select}}
-  \State Sort $\mathcal{C}_\ell$ descending by $s_A$; determine active count $k_\ell \le b_\ell$ (fixed, \texttt{mass}, or \texttt{head})
-  \State $\mathcal{K}_\ell \gets \text{top-}k_\ell(\mathcal{C}_\ell)$, \quad $\mathcal{U}_\ell \gets \mathcal{C}_\ell \setminus \mathcal{K}_\ell$
-  \For{each summary candidate $A \in \mathcal{U}_\ell$}
-    \State Update $(m_s, l_s, o_s)$ with $(s_A, \bar{v}_A)$ \Comment{Online softmax over unexpanded summaries}
-  \EndFor
-  \If{$\ell > 0$}
-    \State $\mathcal{C}_{\ell-1} \gets \bigcup_{A \in \mathcal{K}_\ell} \operatorname{children}(A)$
-  \EndIf
-\EndFor
-\State \Return kept leaves $\mathcal{K}_0$ and summary state $(m_s, l_s, o_s)$
-\end{algorithmic}
-\end{algorithm}
-
-\begin{theorem}[Exact Partition Completeness and Exact Attention Recovery]
-\label{thm:partition}
-For every query row $q$, let $\mathcal{E}(q) = \bigcup_{A \in \mathcal{K}_0} A$ be the tokens inside the kept leaves and $\mathcal{S}(q) = \bigcup_{\ell=0}^{D_{\text{tree}}-1} \mathcal{U}_\ell$ be all unexpanded summary nodes emitted by \cref{alg:traverse}. Then:
-\begin{enumerate}
-  \item $\mathcal{E}(q)$ and $\{A : A \in \mathcal{S}(q)\}$ form an \textbf{exact disjoint partition} of $\{1,\dots,N\}$:
-  \begin{equation}
-    \{1,\dots,N\} = \mathcal{E}(q) \;\sqcup\; \bigsqcup_{A \in \mathcal{S}(q)} A.
-  \end{equation}
-  \item When $b_\ell = M_\ell$ at every level (full beams), $\mathcal{S}(q) = \emptyset$, $\mathcal{E}(q) = \{1,\dots,N\}$, and the HSTA output equals exact attention $\operatorname{Attn}(q, K, V)$.
-  \item For constant keys ($k_t \equiv \mu$ and $v_t \equiv \bar{v}$ within each $A \in \mathcal{S}(q)$), the HSTA output equals exact attention for \emph{any} beam widths $\mathbf{b} \ge 1$.
-\end{enumerate}
-\end{theorem}
-
-\begin{proof}
-We prove by downward induction on $\ell \in \{D_{\text{tree}}-1, \dots, 0\}$ that $\{1,\dots,N\} = \left(\bigsqcup_{A \in \mathcal{C}_\ell} A\right) \sqcup \left(\bigsqcup_{j=\ell+1}^{D_{\text{tree}}-1} \bigsqcup_{A \in \mathcal{U}_j} A\right)$. For $\ell = D_{\text{tree}}-1$, $\mathcal{C}_{D_{\text{tree}}-1}$ contains all top-level nodes, which partition $\{1,\dots,N\}$ by tree construction. Assuming the invariant holds at level $\ell$, splitting $\mathcal{C}_\ell = \mathcal{K}_\ell \sqcup \mathcal{U}_\ell$ and replacing each $A \in \mathcal{K}_\ell$ by its disjoint children $\operatorname{children}(A)$ yields $\bigsqcup_{A \in \mathcal{K}_\ell} A = \bigsqcup_{C \in \mathcal{C}_{\ell-1}} C$, preserving disjointness and union completeness at $\ell-1$. At $\ell = 0$, $\mathcal{C}_0 = \mathcal{K}_0 \sqcup \mathcal{U}_0$ gives part~(1). If $b_\ell = M_\ell$ everywhere, $\mathcal{U}_\ell = \emptyset$ for all $\ell$, giving part~(2). Finally, if $k_t = \mu_A$ and $v_t = \bar{v}_A$ inside each $A \in \mathcal{S}(q)$, then $\sum_{t \in A} e^{\beta q^\top k_t} = n_A e^{\beta q^\top \mu_A} = e^{s_A(q)}$ and $\sum_{t \in A} e^{\beta q^\top k_t} v_t = e^{s_A(q)} \bar{v}_A$, matching the summary term identically in both numerator and denominator of the softmax, proving part~(3).
-\end{proof}
-
-\paragraph{Sublinear Complexity.}
-With $k_\ell \le b_\ell$, level $\ell$ scores at most $b_{\ell+1} F$ candidates (with $M_{D_{\text{tree}}-1} \le F$ or $O(1)$ at the root), so Block~1 performs $\mathcal{O}\big(D \sum_{\ell} b_{\ell+1} F\big) = \mathcal{O}(B_{\max} F D \log_F(N/L))$ inner products per query, while Block~2 reads only $b_0 L$ leaf tokens ($\mathcal{O}(b_0 L (D + D_v))$). Memory of tree metadata scales as $\mathcal{O}(N/L)$, compared to $\mathcal{O}(N)$ KV reads per query in dense attention.
-
-% ==============================================================================
-\section{Moment-Matched Far-Field Corrections and Learned Sub-Summaries}
-\label{sec:corrections}
-
-While \cref{thm:partition}(3) holds for homogeneous clusters, keys inside a real KV summary node $A$ have finite spread ($r_A > 0$). Using only the mean key $\mu_A$ and mean value $\bar{v}_A$ introduces two systematic errors:
-\begin{enumerate}
-  \item \textbf{Jensen partition underestimation.} By convexity of $\exp(\cdot)$, $\frac{1}{n_A}\sum_{t \in A} \exp(\beta q^\top k_t) \ge \exp(\beta q^\top \mu_A)$, so a mean summary assigns too little weight to non-expanded clusters (measured at $2.49$~nats weighted mean and up to $10.82$~nats on real 16K LLM caches).
-  \item \textbf{Tilted value bias.} Within $A$, the softmax weights $\propto \exp(\beta q^\top k_t)$ tilt toward keys aligned with $q$; whenever $v_t$ correlates with $k_t$, the softmax-weighted mean value deviates from $\bar{v}_A$.
-\end{enumerate}
-
-\subsection{Fix A: Clamped Second-Order Jensen Mass Correction}
-Modeling keys within node $A$ locally by $k \sim \mathcal{N}(\mu_A, \Sigma_A)$, the moment generating function yields $\log \E[\exp(\beta q^\top k)] = \beta q^\top \mu_A + \tfrac{1}{2}\beta^2 q^\top \Sigma_A q$. Approximating $\Sigma_A$ by its diagonal per-dimension variance $\sigma_A^2 = \diag(\Sigma_A) \in \R_{\ge 0}^D$ (stored in \texttt{GTreeLevel.var\_k}) gives the second-order cumulant $\tfrac{1}{2}\beta^2 \sum_{d=1}^D q_d^2 \sigma_{A,d}^2$.
-
-However, an unclamped Gaussian tail grows quadratically in $\|q\|_2$, which can exceed the maximum possible member logit for bounded keys in $\|k_t - \mu_A\|_2 \le r_A$. We therefore clamp the second cumulant against the Cauchy--Schwarz radial bound:
-\begin{equation}
-  J_A(q) = \min\!\left(\frac{1}{2}\beta^2 \sum_{d=1}^D q_d^2\, \sigma_{A,d}^2,\;\; \beta \norm{q}\, r_A\right), \qquad s_A^{(A)}(q) = \beta\, q^\top \mu_A + \log n_A + J_A(q).
-\end{equation}
-
-\begin{proposition}[Worst-Case Log-Mass Safety Bound]
-\label{prop:jensen_bound}
-For any finite cluster $A$ with radius $r_A = \max_{t \in A} \norm{k_t - \mu_A}$, the Fix~A summary logit never exceeds the deterministic worst-case member log-mass upper bound:
-\begin{equation}
-  \log \sum_{t \in A} \exp(\beta q^\top k_t) \;\le\; \log n_A + \beta q^\top \mu_A + \beta \norm{q} r_A, \qquad s_A^{(A)}(q) \;\le\; \log n_A + \beta q^\top \mu_A + \beta \norm{q} r_A.
-\end{equation}
-Moreover, $J_A(q)$ admits the exact analytical Clarke subgradient w.r.t.\ $q$:
-\begin{equation}
-  \nabla_q J_A(q) = \begin{cases}
-    \beta^2 (\sigma_A^2 \odot q), & \text{if } \tfrac{1}{2}\beta^2 \sum_d q_d^2 \sigma_{A,d}^2 < \beta \norm{q} r_A, \\
-    \beta r_A \frac{q}{\norm{q}}, & \text{if } \tfrac{1}{2}\beta^2 \sum_d q_d^2 \sigma_{A,d}^2 > \beta \norm{q} r_A \text{ and } \norm{q} > 0, \\
-    \tfrac{1}{2}\beta^2 (\sigma_A^2 \odot q) + \tfrac{1}{2}\beta r_A \frac{q}{\norm{q}}, & \text{on the tie (with } 0 \text{ at } q = \mathbf{0}\text{)}.
-  \end{cases}
-\end{equation}
-\end{proposition}
-
-\begin{proof}
-By Cauchy--Schwarz, for every $t \in A$, $\beta q^\top k_t = \beta q^\top \mu_A + \beta q^\top (k_t - \mu_A) \le \beta q^\top \mu_A + \beta \norm{q} r_A$. Summing $\exp(\beta q^\top k_t)$ over $n_A$ members and taking logs gives the first inequality; $J_A(q) \le \beta \norm{q} r_A$ by definition gives the second. The gradient splits cleanly across the quadratic, radial, and tie regimes (and is formalized structurally in Lean~4; \cref{sec:verify}).
-\end{proof}
-
-We provide independent toggles \texttt{jensen\_logits} (inserts $J_A(q)$ into softmax terms) and \texttt{jensen\_select} (additionally includes $J_A(q)$ during top-$k$ beam selection).
-
-\subsection{Fix B: Clamped \texorpdfstring{Rank-$r$}{Rank-r} Value-Key Cross-Covariance Correction}
-Under exponential tilting by $\exp(\beta q^\top k)$, a Gaussian cluster $\mathcal{N}(\mu_A, \Sigma_A)$ shifts its key mean to $\mu_A + \beta \Sigma_A q$. If values follow a local linear relation $v_t \approx \bar{v}_A + G_A(k_t - \mu_A)$ with cross-covariance $C_A = \E_A[(v - \bar{v}_A)(k - \mu_A)^\top] = G_A \Sigma_A \in \R^{D_v \times D}$, the first-order softmax-tilted mean value is $\bar{v}_A + \beta C_A q$.
-
-\paragraph{Exact Bottom-Up Aggregation \& Randomized SVD.}
-Just as variances aggregate bottom-up cleanly,
-\begin{equation}
-  \begin{aligned}
-    \sigma_A^2 &= \sum_{c \in \operatorname{ch}(A)} w_c \left(\sigma_c^2 + (\mu_c - \mu_A)^{\odot 2}\right), \\
-    C_A &= \sum_{c \in \operatorname{ch}(A)} w_c \left(C_c + (\bar{v}_c - \bar{v}_A)(\mu_c - \mu_A)^\top\right), \qquad w_c = \frac{n_c}{n_A},
-  \end{aligned}
-\end{equation}
-requiring at most two adjacent levels in memory during tree construction. Each level $\ell \ge L_{\min}$ (default $L_{\min}=1$, skipping leaves) is compressed via a seeded randomized SVD \cite{halko2011finding} ($r+4$ sketch vectors, $4$ power iterations with QR orthonormalization) into $C_A \approx P_A W_A^\top$ with $P_A = U_A S_A \in \R^{D_v \times r}$ and $W_A = V_A \in \R^{D \times r}$. Because singular components are ordered, a tree built at rank $R$ serves any inference rank $r \le R$ via prefix slicing. To prevent extrapolation outliers outside the cluster's value support, the correction is radially clamped to the value radius $\rho_A = \max_{t \in A}\norm{v_t - \bar{v}_A}$:
-\begin{equation}
-  \delta_A(q) = \beta\, P_A (W_A^\top q), \qquad \tilde{v}_A(q) = \bar{v}_A + \delta_A(q) \cdot \min\!\left(1,\, \frac{\rho_A}{\norm{\delta_A(q)}}\right),
-\end{equation}
-where $\norm{\delta_A(q)}^2 = \beta^2 t^\top (P_A^\top P_A) t$ ($t = W_A^\top q$) is evaluated without materializing full $[H, C, M, D_v]$ buffers via cached per-level Gram matrices $P_A^\top P_A \in \R^{r \times r}$.
-
-\paragraph{Single-Probe Normalizer Recovery for Fused SDPA.}
-While explicit \texttt{gather}/\texttt{dense} paths directly expose softmax summary weights $w_A = \exp(s_A - \log Z)$ to add $\sum_{A \in \mathcal{S}(q)} w_A \delta_A(q)$, PyTorch's fused \texttt{scaled\_dot\_product\_attention} returns only the weighted sum. To support Fix~B inside SDPA cleanly, HSTA appends a single zero-key probe token whose logit is $\hat{\beta} = \lse_{A \in \mathcal{C}_{\text{top}}}(s_A)$ (within a few nats of $\log Z$) and whose value is a unit vector $e_{\text{probe}}$ in one padded tail dimension. Reading the probe coordinate $o \in [\epsilon_{\text{probe}}, 1 - \epsilon_{\text{probe}}]$ from SDPA's output recovers the exact normalizer and mean output in a single kernel call:
-\begin{equation}
-  o = \frac{e^{\hat{\beta}}}{Z_{\text{true}} + e^{\hat{\beta}}} \implies \log Z_{\text{true}} = \hat{\beta} + \log(1 - o) - \log o, \qquad \text{out}_{\text{mean}} = \frac{\text{out}_{\text{real}}}{1 - o}, \qquad w_A = e^{s_A - \log Z_{\text{true}}}.
-\end{equation}
-
-\subsection{Fix E: Mass-Preserving Learned Sub-Summaries}
-When clusters remain bimodal at coarse tree levels, \texttt{mix\_summaries} (\textbf{Fix~E}) splits each node $A$ at levels $\ell \ge L_{\min}^{\text{mix}}$ into $m \ge 2$ sub-summaries using learned per-(layer, KV-head) probes $p_j \in \R^D$ and biases $c_j \in \R$:
-\begin{equation}
-  a_{t,j} = \frac{\exp(p_j^\top(k_t - \mu_A) + c_j)}{\sum_{i=1}^m \exp(p_i^\top(k_t - \mu_A) + c_i)}, \qquad n_{A,j} = \sum_{t \in A} a_{t,j}, \quad \tilde{k}_{A,j} = \frac{\sum_{t \in A} a_{t,j} k_t}{n_{A,j}}, \quad \tilde{v}_{A,j} = \frac{\sum_{t \in A} a_{t,j} v_t}{n_{A,j}}.
-\end{equation}
-
-\begin{proposition}[Mass Preservation and Zero-Initialization Identity]
-\label{prop:mix}
-For any probes $\{p_j, c_j\}_{j=1}^m$, $\sum_{j=1}^m n_{A,j} = n_A$ holds for every node $A$. Furthermore, at initialization $p_j = \mathbf{0}, c_j = 0$, every sub-summary equals $(\mu_A, \bar{v}_A)$ with count $n_A / m$, and every node's softmax contribution (both with and without Fix~A Jensen variances) is \emph{exact-identical} to the single-mean summary.
-\end{proposition}
-\begin{proof}
-Since $\sum_{j=1}^m a_{t,j} = 1$ per token, $\sum_j n_{A,j} = \sum_{t \in A} 1 = n_A$. At $p_j = \mathbf{0}, c_j = 0$, $a_{t,j} = 1/m$, so $n_{A,j} = n_A/m$, $\tilde{k}_{A,j} = \mu_A$, $\tilde{v}_{A,j} = \bar{v}_A$, and $\operatorname{var}_{A,j} = \sigma_A^2$. Summing over $j=1,\dots,m$ yields $\sum_{j=1}^m \frac{n_A}{m} \exp(\beta q^\top \mu_A + J_A(q)) \bar{v}_A = n_A \exp(\beta q^\top \mu_A + J_A(q)) \bar{v}_A$.
-\end{proof}
-Because tree construction and sub-summary construction remain query-independent (checkpointed level-by-level during training), Fix~E adds zero per-query traversal branching while letting gradients update $(p_j, c_j)$ directly.
-
-% ==============================================================================
-\section{Differentiable Adaptive Read Budgets}
-\label{sec:budgets}
-
-Fixed beam widths allocate the same token budget to localized factual lookups and diffuse multi-item synthesis. HSTA provides three per-row dynamic read rules on top of a capped physical beam (\texttt{RowBudget}):
-\begin{itemize}
-  \item \textbf{Cumulative Mass (\texttt{hsta:mass:P[:CAP]}).} At each level, retains the minimal sorted candidate prefix whose cumulative softmax mass exceeds $P$ (\texttt{mass\_keep}), bounded above by $\texttt{CAP}$ tokens.
-  \item \textbf{Logarithmic Schedule (\texttt{hsta:log:B0[:N0]}).} Sets token budget $B(N) = B_0 \max(1, \log_2(N / N_0))$ ($N_0 = 2048$ by default), scaling read cost logarithmically with context length.
-  \item \textbf{Learned Per-Head Budget (\texttt{hsta:head:B0[:N0[:CAP]]}).} Assigns each (layer, KV-head) linear weights $w \in \R^D, b \in \R$ (zero-initialized so training starts identically at $B(N)$), predicting a bounded multiplier per query row:
-  \begin{equation}
-    h(q) = \clamp\big(w^\top q + b,\; -\log 4,\; \log 8\big), \qquad k_{\text{req}}(q) = \frac{B(N)\, \exp(h(q))}{L},
-  \end{equation}
-  clamped between 1 leaf and the physical beam cap $B_{\text{cap}} = \lceil \texttt{CAP} / L \rceil$ (default $\texttt{CAP} = 8 B(N)$). Upper levels automatically adjust widths via \texttt{head\_width}$(k) = \min(b_{\ell}, \max(4, \lceil k / F^\ell \rceil))$ so upper levels never bottleneck leaf selection.
-\end{itemize}
-
-\paragraph{Soft Leaf Gates and Unbiased Penalty Coupling.}
-To differentiate task loss into $(w, b, q)$ during training, we interpolate a continuous logit threshold $\theta(k_{\text{req}})$ at rank $k_{\text{req}} - \tfrac{1}{2}$ between neighboring sorted leaf-candidate logits $s_{(j)} \ge s_{(j+1)}$ (extending invalid/tail slots with a sentinel $\Delta_{\text{sent}} = 4.0$ gap so edge ranks retain gradient) and compute per-leaf soft gates at temperature $\tau$:
-\begin{equation}
-  g_j = \sigma\!\left(\frac{s_{(j)} - \theta(k_{\text{req}})}{\tau}\right), \qquad z^{\text{exact}}_{j,t} \mathrel{+}= \log g_j, \qquad z^{\text{sum}}_j \mathrel{+}= \log(1 - g_j).
-\end{equation}
-As $\tau \to 0$, $g_j \to \mathbf{1}[j < \operatorname{round}(k_{\text{req}})]$, recovering exact hard evaluation reads (verified empirically to $< 10^{-3}$ in output max-diff). Crucially, our budget regularizer prices the \emph{requested leaf count} $R_i = L \cdot \clamp_{\text{STE}}(k_{\text{req}}(q_i), 1, B_{\text{cap}})$---using straight-through upper clamps (\texttt{clamp\_up\_ste}) so saturated rows can always be pulled back---via either one-sided logarithmic penalty $\E[\log(1 + R_i/B(N))]$ or two-sided target matching, rather than pricing the expected soft sum $\sum_j g_j$, whose sigmoid tails inflate expected token counts and would systematically under-predict hard evaluation budgets.
-
-% ==============================================================================
-\section{Two-Block Split Engine, Tiered Paging, and Formal Verification}
-\label{sec:engine}
-\label{sec:verify}
+with exact bottom-up upper-level radius bounds $r_A^{\text{up}} = \max_{c}(\norm{\mu_c-\mu_A}_2 + r_c)$. Total nodes are $M_{\text{all}} \approx \frac{N}{L}\frac{F}{F-1}$ (only $1.67\%$ of $N$ for $L{=}64, F{=}16$; \textbf{1.69\%} of bf16 KV bytes including metadata scalars in \cref{sec:exp_disk}).
 
 \begin{figure}[t]
   \centering
-  \includegraphics[width=\textwidth]{figures/fig1_architecture.pdf}
-  \caption{Overview of HSTA's decoupled two-block execution pipeline. Sublinear Block~1 traversal operates exclusively on HBM-resident \texttt{PackedTreeMeta} ($<1.7\%$ of KV payload), Stage~1.5 deduplicates leaf IDs via CSR and manages LRU page indirection for HBM or NVMe-tiered stores, and Block~2 performs FlashAttention-style tiled softmax over selected leaf pages before an exact LSE merge and $d\lse$-capable backward pass.}
-  \label{fig:arch}
+  \input{figures/tikz_traversal.tex}
+  \caption{\textbf{One query's traversal} ($F{=}2$, beam 2 per level). At each level the top $b_\ell$ candidates are expanded; the remaining candidates are \emph{never dropped}---they immediately become weighted summary terms. The bottom strip shows the induced disjoint partition of all 16 leaves: 2 leaves are read exactly, and every other token is covered once by its unique unopened ancestor.}
+  \label{fig:traversal}
 \end{figure}
 
-PyTorch implementations such as \texttt{sdpa} materialize an $\mathcal{O}(C \cdot N)$ additive mask per chunk, preventing execution at $N \ge 64\text{K}$ even when only $\sim 2\%$ of leaves are read. Conversely, naive per-row gathers copy scattered leaf pages redundantly. HSTA eliminates both bottlenecks via a three-stage split architecture (\cref{fig:arch}):
+\paragraph{Top-down traversal.} Given beam widths $(b_{T-1},\dots,b_0)$ from top level down, each candidate $A \in \mathcal{C}_\ell$ is scored by $s_A(q) = \beta q^\top \mu_A + \log n_A$. The top $b_\ell$ candidates form $\mathcal{K}_\ell$ (whose children become $\mathcal{C}_{\ell-1}$); every remaining candidate $A \in \mathcal{U}_\ell = \mathcal{C}_\ell \setminus \mathcal{K}_\ell$ enters a running online-softmax summary state $(m_s,\ell_s,o_s)$. At level~0, kept leaves $\mathcal{K}_0$ are read exactly (\cref{fig:traversal}; pseudocode in \cref{app:alg}):
+\begin{equation}
+  \hat o(q) = \frac{\sum_{t\in\mathcal{E}} e^{\beta q^\top k_t} v_t + \sum_{A\in\mathcal{S}} e^{s_A(q)}\,\bar v_A}{\sum_{t\in\mathcal{E}} e^{\beta q^\top k_t} + \sum_{A\in\mathcal{S}} e^{s_A(q)}}, \qquad \mathcal{E} = \bigcup_{A\in\mathcal{K}_0} A, \quad \mathcal{S} = \bigcup_{\ell=0}^{T-1} \mathcal{U}_\ell.
+\end{equation}
 
-\begin{enumerate}
-  \item \textbf{Block~1 (Sublinear Traversal Engine).} \texttt{PackedTreeMeta} packs all tree node tables contiguously top-down on the target device. Block~1 launches \textbf{1 warp per query row} on CUDA (or AVX2/NEON thread-parallel traversal on CPU), scores only active candidates at each level, and emits (a) selected leaf IDs \texttt{[H, C, B\_leaf]}, (b) active/soft-gate masks, and (c) the pre-accumulated summary softmax state $(m_s, l_s, o_s)$.
-  \item \textbf{Stage~1.5 (\texttt{LeafStore} \& Page Deduplication).} \texttt{deduplicate\_leaves} extracts unique leaf IDs across each chunk of $C$ queries (and an optional inverted CSR mapping each unique page to the query rows that share it). \texttt{ResidentLeafStore} wraps leaf-ordered VRAM tensors with zero copies, whereas \texttt{TieredLeafStore} maintains a fixed-size GPU/RAM LRU slot cache and triggers \texttt{fetch\_fn} only on cache misses, tracking hit rate, reuse factor, and SSD I/O bytes.
-  \item \textbf{Block~2 (Flash-Style Leaf Worker \& Recomputing $d\lse$ Backward).} In \texttt{block2\_leaf\_fwd}, each warp streams its kept leaf pages through shared memory via online softmax $(m_e, l_e, o_e)$---never materializing $[H, C, B_{\text{leaf}}, L]$ weights---and merges exactly with Block~1's $(m_s, l_s, o_s)$:
-  \begin{equation}
-    m = \max(m_e, m_s), \quad l = l_e e^{m_e - m} + l_s e^{m_s - m}, \quad O = \frac{o_e e^{m_e - m} + o_s e^{m_s - m}}{l}, \quad \lse = m + \log l.
-  \end{equation}
-  In \texttt{block2\_leaf\_bwd}, given downstream $(dO, d\lse)$---essential when HSTA merges with sliding local windows or sink logits in autoregressive and looped models---we compute $D_{\text{row}} = \langle dO, O \rangle - d\lse$, recompute $p_i = \exp(z_i - \lse)$ per leaf tile in registers, and accumulate exact $(dQ, d_{\text{leaf\_bias}}, d_{\text{sum\_logits}})$ with zero inter-warp atomics.
-\end{enumerate}
+\begin{theorem}[Exact partition completeness]
+\label{thm:partition}
+For every query $q$ and any beam widths: (i) $\mathcal{E}$ and $\{A : A\in\mathcal{S}\}$ form a disjoint partition of $\{1,\dots,N\}$; (ii) with full beams, $\mathcal{S}=\emptyset$ and $\hat o = \operatorname{Attn}$; (iii) if keys and values are constant inside each $A\in\mathcal{S}$, $\hat o = \operatorname{Attn}$ for \emph{any} beams.
+\end{theorem}
+\noindent Proof by downward induction is in \cref{app:proofs}. Block~1 scores $O(BFD\log_F(N/L))$ nodes per query and Block~2 reads only $b_0 L$ exact tokens (\cref{tab:cost}).
 
-\paragraph{Architecture-Dispatched CUDA (\texttt{sm\_80}/\texttt{sm\_89}) and Lean~4 PTX Verification.}
-Our CUDA extension dispatches cleanly across Ampere (\texttt{sm\_80}) and Ada (\texttt{sm\_89}) trait profiles and enforces TensorLean-oriented structural invariants: disjoint per-warp SMEM partitions, full-mask (\texttt{0xFFFFFFFFu}) warp shuffles, statically bounded level/candidate loops, and injective warp-to-row ownership. Verified \texttt{ptxas -v} compilation reports \textbf{128} regs/thread for \texttt{block1\_\allowbreak traverse}, \textbf{96} regs/thread for \texttt{block2\_\allowbreak leaf\_fwd}, and \textbf{128} regs/thread for \texttt{block2\_\allowbreak leaf\_bwd} across both \texttt{sm\_80} and \texttt{sm\_89}, with \textbf{0 bytes of register spill stores or loads} in every kernel. Companion Lean~4 specifications \cite{demoura2021lean4} in \texttt{gtree/verify/specs/} formalize SMEM slice disjointness (\texttt{warp\_\allowbreak smem\_disjoint}), candidate partition completeness (\texttt{block1\_\allowbreak partition\_invariant}), output row injectivity (\texttt{output\_\allowbreak row\_injective}), SSD page-table bounds safety (\texttt{pageTableValid}), and Clarke subgradient linearity (\texttt{jensen\_\allowbreak branch\_weights\_sum\_linear}).
+\begin{table}[h]
+\centering
+\caption{\textbf{Per-query cost and resident state} (one KV head; $L$ = leaf/page size, $b_0$ = leaves read, $B$ = beam width).}
+\label{tab:cost}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Method & Resident in fast memory & Selector dot products / query & Exact KV reads / query \\
+\midrule
+Dense attention & $N(D+D_v)$ & --- & $N$ tokens \\
+Flat page selector (Quest) & $2ND/L$ bounds & $N/L$ pages & $b_0 L$ tokens \\
+\textbf{HSTA} & $\frac{N}{L}\frac{F}{F-1}(D+D_v)$ (index) & $O(BF\log_F(N/L))$ nodes & $b_0 L$ tokens \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 % ==============================================================================
-\section{Experiments and Verification}
+\section{Moment-Matched Corrections and Adaptive Budgets}
+\label{sec:corrections}
+\label{sec:budgets}
+
+When keys inside an unopened node $A$ have finite spread ($r_A>0$), mean summaries suffer two systematic biases: \emph{Jensen mass underestimation} ($\frac{1}{n_A}\sum_{t\in A}e^{\beta q^\top k_t} \ge e^{\beta q^\top\mu_A}$; median 2.14 nats, max 10.82 nats on \code{Qwen3.5-0.8B}, \cref{fig:jensen}b) and \emph{tilted value bias} ($\bar v_A^*(q) \neq \bar v_A$ whenever $v_t$ correlates with $k_t$).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig_jensen.pdf}
+  \caption{\textbf{Mean summaries systematically underweight clusters.} \textbf{(a)} Illustrative bounded cluster: an unclamped Gaussian second-order term shoots past the true gap for large $\norm{q}$, while Fix~A clamps it to the Cauchy--Schwarz bound $\beta\norm{q}r_A$. \textbf{(b)} Real missing log-mass of mean summaries on \code{Qwen3.5-0.8B} 16K KV dumps (\code{keys} split, 6{,}144 measured rows, budget 832): median 2.14 nats ($\approx 8.5\times$ underweight).}
+  \label{fig:jensen}
+\end{figure}
+
+\paragraph{Fix A: clamped second-order mass.} Approximating $k\sim\mathcal{N}(\mu_A,\Sigma_A)$ gives cumulant $\frac{1}{2}\beta^2 q^\top \Sigma_A q$. Using diagonal variance $\sigma_A^2 = \diag(\Sigma_A)$ and clamping by the Cauchy--Schwarz bound yields
+\begin{equation}
+  J_A(q) = \min\!\Big(\tfrac{1}{2}\beta^2 \sum_{d=1}^{D} q_d^2\,\sigma_{A,d}^2,\;\; \beta\norm{q}_2\, r_A\Big), \qquad s_A^{\text{A}}(q) = s_A(q) + J_A(q).
+\end{equation}
+Without the clamp, large queries grow quadratically and can overwhelm the softmax (\cref{fig:jensen}a). With the clamp, $s_A^{\text{A}}(q) \le \log n_A + \beta q^\top\mu_A + \beta\norm{q}r_A$ always holds, and $J_A$ has an exact analytical Clarke subgradient (\cref{prop:jensen}, \cref{app:proofs}).
+
+\paragraph{Fix A vs.\ \code{qcov} off-diagonal cancellation.} A key empirical insight from \cref{tab:geometry} ($\text{Var}_{\text{true}}/\text{Var}_{\text{diag}}$): on \code{keys} trees, the diagonal proxy tracks true directional logit variance closely (ratio \textbf{1.075}), so diagonal Fix~A cuts $|\Delta\log Z|$ dramatically ($-1.260\to -0.410$ on \code{Qwen3-0.6B}; $-0.457\to -0.263$ on \code{Qwen3.5-0.8B}). On \code{qcov} trees, however, slicing perpendicular to $q$ induces \emph{negative off-diagonal correlations} within each slab (e.g., $k_1+k_2{=}\text{const}$ gives $\Var(q^\top k){=}0$ while $\sigma_1^2,\sigma_2^2>0$), lowering the ratio to \textbf{0.844} (\textbf{0.829} on \code{qmean}). Thus on \code{qcov}, diagonal Fix~A slightly overshoots zero ($\Delta\log Z = +0.012$ nats), whereas \code{qcov} alone already keeps $|\Delta\log Z|$ small. Full low-rank $\Sigma_A$ in the $q$-subspace is a natural extension.
+
+\paragraph{Fix B: clamped rank-$r$ value--key covariance.} Under tilting by $e^{\beta q^\top k}$, locally linear values $v_t \approx \bar v_A + G_A(k_t-\mu_A)$ shift to $\bar v_A + \beta C_A q$, where $C_A = \E_A[(v-\bar v_A)(k-\mu_A)^\top]$ aggregates exactly bottom-up: $C_A = \sum_c \frac{n_c}{n_A}(C_c + (\bar v_c-\bar v_A)(\mu_c-\mu_A)^\top)$. Each upper level is compressed via randomized SVD~\cite{halko2011finding} to $P_A W_A^\top$ ($P_A\in\R^{D_v\times r}, W_A\in\R^{D\times r}$) and radially clamped to the value radius $\rho_A = \max_{t\in A}\norm{v_t-\bar v_A}_2$:
+\begin{equation}
+  \tilde v_A(q) = \bar v_A + \delta_A(q)\cdot\min\!\Big(1,\,\frac{\rho_A}{\norm{\delta_A(q)}_2}\Big), \qquad \delta_A(q) = \beta P_A(W_A^\top q).
+\end{equation}
+Fused SDPA kernels recover $\log Z$ in a single pass via one padded probe token (\cref{app:probe}).
+
+\paragraph{Fix E: learned sub-summaries.} For bimodal clusters, \code{mix\_summaries} splits each coarse node into $m$ soft sub-summaries using learned per-(layer, head) probes $(p_j,c_j)$ with softmax assignments $a_{t,j} \propto \exp(p_j^\top(k_t-\mu_A)+c_j)$. Counts always sum to $n_A$, and zero initialization reproduces the single-mean summary \emph{identically} (\cref{prop:mix}, \cref{app:proofs}).
+
+\paragraph{Differentiable adaptive read budgets.} On top of a physical beam cap, HSTA supports \code{hsta:mass:P} (minimal sorted prefix carrying mass $P$), \code{hsta:log:B0} ($B(N)=B_0\max(1,\log_2(N/2048))$), and learned \code{hsta:head:B0}, which predicts $k_{\text{req}}(q) = B(N)\exp(\clamp(w^\top q+b,-\log 4,\log 8))/L$ (zero-initialized to match \code{log:B0}). During training, hard selection relaxes to soft gates $g_j = \sigma((s_{(j)}-\theta(k_{\text{req}}))/\tau)$, adding $\log g_j$ to exact leaf logits and $\log(1-g_j)$ to the leaf's summary logit (recovering hard reads to $<10^{-3}$ as $\tau\to 0$). Regularization prices the \emph{requested} leaf count with a straight-through upper clamp rather than $\sum_j g_j$, avoiding sigmoid-tail bias.
+
+% ==============================================================================
+\section{Disk-Ready Split Engine and Kernels}
+\label{sec:engine}
+
+\begin{figure}[h]
+  \centering
+  \input{figures/tikz_engine.tex}
+  \caption{\textbf{Three-stage split engine.} Block~1 traverses only the HBM-resident tree index. Stage~1.5 deduplicates requested leaf IDs across a query chunk and serves them from an LRU slot cache via a user-supplied \code{fetch\_fn} (RAM or NVMe). Block~2 streams fetched pages through a Flash-style online softmax and merges with Block~1's summary state $(m_s,\ell_s,o_s)$.}
+  \label{fig:engine}
+\end{figure}
+
+Masked SDPA materializes an $O(C\cdot N)$ mask, while naive gathers copy scattered pages repeatedly. HSTA decouples execution into three stages (\cref{fig:engine}):
+\begin{enumerate}
+  \item \textbf{Block~1 (traversal):} 1 warp per query row on CUDA (or AVX2/NEON on CPU) reads \code{PackedTreeMeta} and outputs selected leaf IDs \code{[H, C, b\_0]}, soft-gate masks, and the online-softmax summary state $(m_s,\ell_s,o_s)$.
+  \item \textbf{Stage~1.5 (\code{LeafStore}):} deduplicates unique leaf IDs per head across a chunk of $C$ queries (with optional inverted CSR). \code{ResidentLeafStore} wraps leaf-ordered VRAM tensors with zero copies; \code{TieredLeafStore} holds a fixed LRU slot cache and calls \code{fetch\_fn(head, missing\_ids)} on misses, logging hits, misses, reuse, and SSD bytes.
+  \item \textbf{Block~2 (leaf worker \& $d\lse$ backward):} computes online softmax $(m_e,\ell_e,o_e)$ over fetched pages without materializing $[C,b_0,L]$ weights, then merges with $(m_s,\ell_s,o_s)$ via $m=\max(m_e,m_s)$, $\ell=\ell_e e^{m_e-m}+\ell_s e^{m_s-m}$, $O=(o_e e^{m_e-m}+o_s e^{m_s-m})/\ell$, $\lse=m+\log\ell$. Backward uses $D_{\text{row}}=\langle dO,O\rangle - d\lse$ (supporting merges with local windows and sinks), recomputes probabilities in registers, and accumulates $(dQ, d_{\text{bias}}, d_{\text{sum}})$ with zero inter-warp atomics.
+\end{enumerate}
+
+All three CUDA kernels (\code{block1\_traverse}, \code{block2\_leaf\_fwd}, \code{block2\_leaf\_bwd}) compile cleanly for both \code{sm\_80} and \code{sm\_89} with 128, 96, and 128 registers/thread and \textbf{0 bytes of register spills} (\code{ptxas -v}). Companion Lean~4 specifications~\cite{demoura2021lean4} in \code{gtree/verify/specs/} formalize shared-memory slice disjointness, candidate partition completeness, injective row ownership, page-table bounds, and Fix~A gradient branch linearity (note: these state kernel-level invariants rather than machine-checking compiled PTX binaries).
+
+% ==============================================================================
+\section{Experiments}
 \label{sec:experiments}
 
-We evaluate HSTA along four axes: (1) implementation parity and formal kernel gates, (2) operator-level approximation quality across summary corrections and read budgets on real LLM KV states, (3) single-layer CUDA kernel latency and memory scaling up to $N = 131{,}072$, and (4) tiered SSD/NVMe cache locality.
+All 403 CPU unit tests (exact recovery, finite-difference gradients, soft-gate limits, tiered paging) and 295 CUDA parity tests (\code{bf16}/\code{fp16}/\code{fp32}, plus \code{compute-sanitizer}) pass; fused SDPA and explicit gather agree to $1.56\times 10^{-6}$ relative error on real 16K caches.
 
-\subsection{Correctness, Numerical Parity, and Verification Gates}
-All 400 unit tests in the CPU/reference library suite pass in $11.55\,\text{s}$, covering exact attention recovery on full beams, multi-level Fix~A/B/E forward and finite-difference backward gradients, \texttt{TreeReplay} residual partitions, and adaptive budget soft-gate limits. On CUDA (NVIDIA RTX~6000 Ada, \texttt{PyTorch 2.14.1+cu130}, \texttt{CUDA 13.0}), all \textbf{295/295} kernel parity and gradient tests pass in $11.25\,\text{s}$ across \texttt{bf16}, \texttt{fp16}, and \texttt{fp32} against exact reference, \texttt{pages}, and \texttt{split\_ref}; \texttt{compute-sanitizer} passes cleanly; and \texttt{gather} vs.\ \texttt{sdpa} agree to $1.56 \times 10^{-6}$ max relative difference on real 16K LLM caches.
+\subsection{Operator accuracy vs.\ baselines (\code{Qwen3-0.6B})}
+\label{sec:exp_a}
 
-\subsection{Operator-Level Summary Correction and Budget Ablations}
-We extract post-RoPE KV caches from all six global cross-attention layers (\texttt{L3, L7, L11, L15, L19, L23}) of a \texttt{Qwen3.5-0.8B} checkpoint on real 16K context windows (\texttt{math\_papers}: 14,405 tokens; \texttt{coding-ui}: 16,314 tokens; \textbf{17,040 query rows} total; leaf size $64$, fanout $2$), and measure relative $L_2$ output error $\norm{\hat{o} - o_{\text{exact}}}/\norm{o_{\text{exact}}}$ and softmax normalizer drift $\Delta\log Z = \log \hat{Z} - \log Z_{\text{exact}}$ (\cref{tab:fixab}, \cref{fig:ablation}).
+We prefill \code{Qwen3-0.6B} (bf16 on Apple M4) on held-out US case-law opinions (\code{HFforLegal/case-law}) and concatenated Python packages (\code{torch}/\code{transformers}), take post-RoPE $K,V$ of the first $N$ tokens as the cache and $Q$ of the next 256 tokens as queries (GQA folded: $8\times 512$ rows/layer), and evaluate 7 layers $\{0,4,8,12,16,20,27\}$ against exact float64 attention (57{,}344 rows per $N$). \code{qcov} statistics $M=\E[qq^\top]$ are estimated strictly on \emph{disjoint} calibration documents. We match exact-token budgets $\{256,512,1024,2048\}$ against StreamingLLM-style (64 sinks + recent window), Quest-style (per-page min/max bounds), an \emph{oracle} choosing the top-$k$ contiguous 64-token pages by true attention mass, and flat page means (all other pages as mean summaries).
 
 \begin{table}[t]
 \centering
-\caption{Operator-level accuracy of HSTA summary corrections on real 16K \texttt{Qwen3.5-0.8B} KV dumps (17,040 query rows across 6 cross-attention layers). Best values per budget group in bold.}
-\label{tab:fixab}
+\caption{\textbf{Operator accuracy on held-out \code{Qwen3-0.6B} KV} ($N{=}8{,}192$ and $16{,}384$; 57{,}344 query rows per $N$ across 7 layers and 2 domains; exact matched token budgets; leaf/page $=64$). \code{qcov} is calibrated strictly on disjoint \code{skip=0} documents at matching length $N$. \code{HSTA qcov} ($F{=}16$)+B$_8$ beats every practical baseline---and even \emph{oracle} contiguous-page selection---on median error at 7 of 8 budget/length cells while scoring far fewer candidates (80 vs.\ 256 at 16K). Also shown: cross-length \code{cal 8K} (OOD full-RoPE phase). Best practical (non-oracle) values per block in bold.}
+\label{tab:exp_a}
 \small
+\setlength{\tabcolsep}{3.3pt}
 \resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lcccccc@{}}
+\begin{tabular}{@{}llrrrrrrrrrrrr@{}}
 \toprule
-Variant & Exact Tokens & Out Rel Err (Med) & Out Rel Err (Mean) & Out Rel Err (p90) & $\Delta\log Z$ (Med) & $\Delta\log Z$ (p10..p90) \\
+ & & \multicolumn{4}{c}{Median rel.\ output error ($\downarrow$)} & \multicolumn{4}{c}{Median $|\Delta\log Z|$ in nats ($\downarrow$)} & \multicolumn{2}{c}{Mean err ($\downarrow$)} & \multicolumn{2}{c}{Scored ($\downarrow$)} \\
+\cmidrule(lr){3-6}\cmidrule(lr){7-10}\cmidrule(lr){11-12}\cmidrule(lr){13-14}
+$N$ & Method & 256 & 512 & 1{,}024 & 2{,}048 & 256 & 512 & 1{,}024 & 2{,}048 & 512 & 2{,}048 & 512 & 2{,}048 \\
 \midrule
-\texttt{tok:832} (Base mean) & 830.0 & 0.1934 & 0.3383 & 0.9415 & $-0.4571$ & $-0.8513 \dots -0.2010$ \\
-\texttt{tok:832 + A} (Jensen) & 830.4 & 0.1455 & 0.3026 & 0.9284 & $\mathbf{-0.2626}$ & $-0.6151 \dots -0.0848$ \\
-\texttt{tok:832 + B8} (vcorr rank 8) & 830.0 & 0.1907 & 0.3363 & 0.9424 & $-0.4571$ & $-0.8513 \dots -0.2010$ \\
-\texttt{tok:832 + AB8} & 830.4 & 0.1293 & 0.2938 & $\mathbf{0.9283}$ & $\mathbf{-0.2626}$ & $-0.6151 \dots -0.0848$ \\
-\texttt{tok:832 + AB16} & 830.4 & $\mathbf{0.1285}$ & $\mathbf{0.2922}$ & $\mathbf{0.9283}$ & $\mathbf{-0.2626}$ & $-0.6151 \dots -0.0848$ \\
+\multirow{8}{*}{\rotatebox{90}{\textbf{8{,}192}}}
+ & Oracle (contig.\ pages) & \emph{0.283} & \emph{0.185} & \emph{0.108} & \emph{0.049} & \emph{0.209} & \emph{0.128} & \emph{0.070} & \emph{0.030} & \emph{0.233} & \emph{0.089} & 128 & 128 \\
+ & StreamingLLM-style & 0.475 & 0.354 & 0.267 & 0.167 & 0.313 & 0.245 & 0.169 & 0.104 & \textbf{0.440} & 0.232 & 0 & 0 \\
+ & Quest-style (min/max) & 0.464 & 0.312 & 0.192 & 0.095 & 0.398 & 0.253 & 0.143 & 0.064 & 0.486 & 0.170 & 128 & 128 \\
+ & Flat page means & 1.578 & 1.331 & 0.934 & 0.406 & 1.861 & 1.460 & 1.005 & 0.462 & 2.418 & 1.920 & 128 & 128 \\
+ & HSTA \code{keys} ($F{=}2$) & 1.077 & 0.911 & 0.685 & 0.381 & 1.555 & 1.260 & 0.900 & 0.442 & 2.377 & 1.733 & \textbf{46} & 78 \\
+ & HSTA \code{keys}+A & 1.074 & 1.019 & 0.897 & 0.564 & 0.491 & 0.410 & 0.283 & 0.107 & 2.110 & 1.683 & \textbf{46} & 78 \\
+ & HSTA \code{qcov} ($F{=}2$)+B$_8$ & 0.270 & 0.192 & 0.120 & 0.062 & 0.314 & 0.181 & 0.090 & 0.039 & 0.659 & 0.180 & \textbf{46} & 78 \\
+ & \textbf{HSTA \code{qcov} ($F{=}16$)+B$_8$} & \textbf{0.261} & \textbf{0.149} & \textbf{0.078} & \textbf{0.035} & \textbf{0.290} & \textbf{0.128} & \textbf{0.056} & \textbf{0.022} & 0.534 & \textbf{0.092} & 72 & \textbf{72} \\
 \midrule
-\texttt{log:128} (Base mean) & 383.3 & 0.2597 & 0.3937 & 0.9885 & $-0.6269$ & $-1.1470 \dots -0.3323$ \\
-\texttt{log:128 + A} (Jensen) & 383.4 & 0.1961 & 0.3523 & $\mathbf{0.9718}$ & $\mathbf{-0.3604}$ & $-0.8094 \dots -0.1229$ \\
-\texttt{log:128 + AB8} & 383.4 & $\mathbf{0.1771}$ & $\mathbf{0.3406}$ & 0.9728 & $\mathbf{-0.3604}$ & $-0.8094 \dots -0.1229$ \\
+\multirow{8}{*}{\rotatebox{90}{\textbf{16{,}384}}}
+ & Oracle (contig.\ pages) & \emph{0.358} & \emph{0.243} & \emph{0.149} & \emph{0.076} & \emph{0.247} & \emph{0.169} & \emph{0.100} & \emph{0.050} & \emph{0.278} & \emph{0.126} & 256 & 256 \\
+ & StreamingLLM-style & 0.507 & 0.372 & 0.264 & 0.194 & \textbf{0.315} & 0.241 & 0.150 & 0.105 & \textbf{0.414} & \textbf{0.242} & 0 & 0 \\
+ & Quest-style (min/max) & 0.565 & 0.404 & 0.264 & 0.153 & 0.524 & 0.352 & 0.215 & 0.113 & 0.636 & 0.273 & 256 & 256 \\
+ & Flat page means & 1.875 & 1.833 & 1.741 & 1.466 & 2.070 & 1.772 & 1.467 & 1.133 & 2.681 & 2.456 & 256 & 256 \\
+ & HSTA \code{keys} ($F{=}2$) & 1.281 & 1.101 & 0.902 & 0.663 & 1.832 & 1.533 & 1.180 & 0.799 & 2.465 & 2.039 & \textbf{54} & 86 \\
+ & HSTA \code{qcov} ($F{=}16$, cal 8K) & 1.127 & 0.735 & 0.399 & 0.203 & 1.524 & 1.022 & 0.491 & 0.177 & 2.157 & 1.315 & 80 & \textbf{80} \\
+ & HSTA \code{qcov} ($F{=}2$)+B$_8$ & 0.395 & 0.267 & 0.181 & 0.106 & 0.559 & 0.294 & 0.159 & 0.078 & 1.096 & 0.496 & \textbf{54} & 86 \\
+ & \textbf{HSTA \code{qcov} ($F{=}16$)+B$_8$} & \textbf{0.376} & \textbf{0.213} & \textbf{0.126} & \textbf{0.072} & 0.528 & \textbf{0.208} & \textbf{0.101} & \textbf{0.051} & 0.900 & 0.346 & 80 & \textbf{80} \\
 \bottomrule
 \end{tabular}}
 \end{table}
 
+\IfFileExists{figures/fig_exp_a.pdf}{%
 \begin{figure}[t]
   \centering
-  \includegraphics[width=\textwidth]{figures/fig3_operator_ablation.pdf}
-  \caption{(a) Relative output error across Fix~A and Fix~B summary corrections on 17,040 real \texttt{Qwen3.5-0.8B} query rows for \texttt{tok:832} and \texttt{log:128} ($\sim 383$ tokens). (b) Per-layer median relative error across all six global layers.}
+  \includegraphics[width=\textwidth]{figures/fig_exp_a.pdf}
+  \caption{\textbf{Operator accuracy and normalizer drift on \code{Qwen3-0.6B}} (57{,}344 rows each at $N{=}8\text{K}$ and $16\text{K}$). Held-out \code{qcov} beats Quest, StreamingLLM, and even oracle contiguous-page selection on median error. Panel~(b) also plots \code{qcov (cal 8K, OOD)}: evaluating post-RoPE $M$ outside its calibration position range degrades accuracy in full-RoPE models (see text).}
+  \label{fig:exp_a}
+\end{figure}%
+}{}
+
+Four points stand out in \cref{tab:exp_a}:
+\begin{itemize}
+  \item \textbf{Beating oracle contiguous pages at both 8K and 16K.} At 1{,}024 tokens, \code{HSTA qcov} ($F{=}16$)+B$_8$ reaches \textbf{0.078} at 8K (vs.\ Quest 0.192, $2.46\times$ lower; oracle 0.108, $1.38\times$ lower) and \textbf{0.126} at 16K (vs.\ Quest 0.264, $2.10\times$ lower; oracle 0.149, $1.18\times$ lower), while scoring only \textbf{80 nodes vs.\ 256} ($3.2\times$ less selector work at 16K). Even the pure binary tree ($F{=}2$, 54--86 scored) beats Quest and StreamingLLM at every single budget. Positional pages scatter high-attention tokens across many blocks; \code{qcov} packs tokens with similar logit response into the same 64-token leaf page.
+  \item \textbf{Full-RoPE phase-shift ablation (\code{cal 8K} vs.\ \code{cal 16K}).} Because \code{Qwen3-0.6B} applies full RoPE ($\theta{=}10^6$), low-frequency dimensions rotate by $\sim 90^\circ$ between positions 8K and 16K. When post-RoPE $M$ is calibrated only on 0--8K and applied at 16K (\code{cal 8K} row), error rises from 0.127 to 0.399 at 1{,}024 tokens---driven by narrow-subspace layers (L27: $0.045\to 4.349$, a $97\times$ jump; L4: $0.182\to 2.660$). Matching the calibration range (still on disjoint docs) restores L27 to \textbf{0.045} ($108\times$ below \code{keys}'s 4.874). This highlights why \code{qcov} pairs naturally with partial-RoPE or NoPE global layers (or position-range-matched calibration).
+  \item \textbf{Honest tail note.} Oracle contiguous pages still achieves lower \emph{mean} error (e.g., $0.278$ vs.\ $0.900$ at 16K, 512 tokens) because a small tail of sink/outlier queries misses a high-mass token during tree descent; by 2{,}048 tokens at 8K, \code{HSTA qcov} ($F{=}16$)+B$_8$ reaches 0.092 (matching oracle 0.089 and beating Quest 0.170 by $1.85\times$).
+  \item \textbf{Fix~B complements \code{qcov}.} Because \code{qcov} already shrinks $|\Delta\log Z|$ (0.056 at 8K and 0.101 at 16K for $b{=}1{,}024$), adding rank-8 Fix~B \emph{without} diagonal Fix~A lowers median error further at every budget (e.g., 16K $F{=}2$: $0.280\to 0.267$ at 512, $0.189\to 0.181$ at 1{,}024).
+\end{itemize}
+
+\subsection{Real NVMe disk-backed KV cache ($N{=}16\text{K}\to 1\text{M}$)}
+\label{sec:exp_disk}
+
+We write leaf-ordered bf16 KV pages of an unseen 16{,}384-token legal document (\code{Qwen3-0.6B}, layers $\{4,12,24\}$, 64.0\,MB/layer, 32\,KB per page) to a local NVMe file opened with \code{F\_NOCACHE} to bypass macOS read caching (using a \code{qcov} $F{=}16$ tree calibrated on disjoint 8K docs). We then replay 512 \emph{real consecutive autoregressive query positions} via \code{split\_\allowbreak hsta\_\allowbreak attend} and \code{Tiered\allowbreak Leaf\allowbreak Store} (\code{os.pread}), comparing sequential decode against uniformly shuffled queries (\cref{fig:disk}, \cref{tab:disk}).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig_disk_nvme.pdf}
+  \caption{\textbf{Real NVMe disk-backed KV cache} (\code{Qwen3-0.6B}, $N{=}16{,}384$, 512 consecutive autoregressive steps, \code{F\_NOCACHE}, mean over layers 4, 12, 24). \textbf{(a)} Real sequential queries show strong temporal locality (+21.3\,pp over shuffled at 6.25\% cache). \textbf{(b)} Steady-state disk bytes read per step vs.\ dense 64\,MB/layer. \textbf{(c)} Exact bf16 footprint up to 1M tokens: the tree index stays at 1.69\% (1.90\,GiB vs.\ 112\,GiB), while even a completely cold (0\%-hit) decode step reads only 56\,MiB.}
+  \label{fig:disk}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{NVMe \code{TieredLeafStore} measurements} ($N{=}16{,}384$, 64.0\,MB bf16 KV/layer, tree index $=1.08$\,MB = 1.69\%). Output agrees with in-memory HSTA to \textbf{0.0} max diff across every run. ``I/O red.'' is the mean per-layer ratio $64\,\text{MB}/\text{steady disk read}$.}
+\label{tab:disk}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Stream & Cache (\% / pg) & Resident total & Hit rate & Reuse & Disk read / step (steady) & I/O red. & \code{pread} time / step \\
+\midrule
+Seq.\ $C{=}1$, $b{=}512$ & 6.25\% (16) & 5.08\,MB (7.9\%) & 79.0\% & 1.38$\times$ & 0.655\,MB & 99$\times$ & 0.166\,ms \\
+Seq.\ $C{=}1$, $b{=}512$ & 12.5\% (32) & 9.08\,MB (14.2\%) & 92.9\% & 1.38$\times$ & 0.208\,MB & 309$\times$ & 0.066\,ms \\
+Seq.\ $C{=}1$, $b{=}512$ & 25.0\% (64) & 17.08\,MB (26.7\%) & 97.2\% & 1.38$\times$ & 0.070\,MB & 921$\times$ & 0.030\,ms \\
+Seq.\ $C{=}1$, $b{=}512$ & 50.0\% (128) & 33.08\,MB (51.7\%) & 98.4\% & 1.38$\times$ & 0.024\,MB & 2{,}699$\times$ & 0.020\,ms \\
+\midrule
+Seq.\ $C{=}1$, $b{=}1{,}024$ & 12.5\% (32) & 9.08\,MB (14.2\%) & 86.9\% & 1.47$\times$ & 0.755\,MB & 87$\times$ & 0.199\,ms \\
+Seq.\ $C{=}1$, $b{=}1{,}024$ & 25.0\% (64) & 17.08\,MB (26.7\%) & 96.6\% & 1.47$\times$ & 0.177\,MB & 364$\times$ & 0.069\,ms \\
+Shuffled $C{=}1$, $b{=}512$ & 6.25\% (16) & 5.08\,MB (7.9\%) & 57.7\% & 1.38$\times$ & 1.233\,MB & 54$\times$ & 0.283\,ms \\
+Chunk $C{=}16$, $b{=}512$ & 50.0\% (128) & 33.08\,MB (51.7\%) & 90.9\% & \textbf{8.04$\times$} & 0.369\,MB & 175$\times$ & 0.253\,ms \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+With only \textbf{7.9\%} of the KV cache resident in fast memory (1.08\,MB index + 4.0\,MB LRU cache), real autoregressive decoding hits the cache \textbf{79.0\%} of the time (vs.\ 57.7\% shuffled) and cuts disk traffic \textbf{99$\times$}. At 14.2\% resident, hit rate reaches \textbf{92.9\%} and traffic drops \textbf{309$\times$} (0.208\,MB vs.\ 64\,MB). Batching 16 positions ($C{=}16$, 32 query rows/head) yields \textbf{8.04$\times$} intra-chunk page reuse. \emph{Caveat on latency:} although \code{F\_NOCACHE} disables OS read caching, a freshly written 64\,MB file can still benefit from NVMe controller/SLC caching (measured 8--15\,$\mu$s per 32\,KB page); we therefore treat the exact, hardware-agnostic hit rates and byte reductions as the primary metrics. At \textbf{1M tokens} (bf16, \cref{fig:disk}c), \code{Qwen3-0.6B}'s 112\,GiB KV needs a \textbf{1.90\,GiB} index and reads at most 56\,MiB/step completely cold ($2{,}048\times$ less than dense); on hybrid \code{Qwen3.5-0.8B} (6 global layers, 12.0\,GiB total KV), the index is just \textbf{0.20\,GiB} and cold reads are \textbf{6\,MiB/step}.
+
+\subsection{End-to-end training-free perplexity and exact recovery}
+\label{sec:exp_bc}
+
+To test whether operator-level gains transfer across an entire stacked Transformer \emph{without fine-tuning}, we prefill an 8{,}192-token prefix of each held-out document (legal and code) and evaluate next-token perplexity on the following 512 tokens, replacing prefix attention in \textbf{all 28 layers} of \code{Qwen3-0.6B} simultaneously while merging exact causal attention inside the 512-token block via $\lse$ (\cref{tab:ppl}, \cref{fig:exp_bc}a). We also sweep leaf beam from 1 leaf (64 tokens) to full beams (128 leaves = 8{,}192 tokens) on layers $\{4,12,24\}$ (\cref{fig:exp_bc}b).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/fig_exp_bc.pdf}
+  \caption{\textbf{End-to-end perplexity and exact-recovery convergence on \code{Qwen3-0.6B}} ($N{=}8{,}192$). \textbf{(a)} Training-free drop-in perplexity across \emph{all 28 layers} (geometric mean of held-out legal and code; dense $= 4.45$). Held-out \code{qcov} cuts \code{keys} perplexity from 20.44 to \textbf{5.76} at 512 tokens (beating Quest's 5.82) and tracks Quest within 0.04--0.09 PPL at 1K--2K using sublinear selection (72 vs.\ 128 nodes). \textbf{(b)} Sweeping leaf beam on layers $\{4,12,24\}$: every variant drops smoothly to $10^{-6}$ (fp32 machine precision) at full beams, confirming \cref{thm:partition}(ii), with \code{qcov} $5$--$7\times$ below \code{keys} at intermediate budgets.}
+  \label{fig:exp_bc}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\caption{\textbf{End-to-end training-free perplexity across all 28 layers of \code{Qwen3-0.6B}} (8{,}192-token prefix + 512 eval tokens; held-out \code{qcov} fit on disjoint 8K docs). ``Avg'' is $\exp(\text{mean NLL})$ over legal and code (dense: 4.452; legal 14.380, code 1.378). Best practical value per column in bold.}
+\label{tab:ppl}
+\small
+\setlength{\tabcolsep}{3.6pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccccc@{}}
+\toprule
+ & \multicolumn{3}{c}{Budget 512 (6.25\%)} & \multicolumn{3}{c}{Budget 1{,}024 (12.5\%)} & \multicolumn{3}{c}{Budget 2{,}048 (25.0\%)} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+Method & Avg PPL & $\Delta$PPL & Code / Legal & Avg PPL & $\Delta$PPL & Code / Legal & Avg PPL & $\Delta$PPL & Code / Legal \\
+\midrule
+StreamingLLM & 9.438 & $+4.986$ & 2.15 / 41.4 & 8.339 & $+3.887$ & 1.80 / 38.7 & 6.939 & $+2.487$ & 1.52 / 31.7 \\
+Quest (min/max) & 5.824 & $+1.372$ & 1.89 / 18.0 & \textbf{4.946} & \textbf{$+0.494$} & 1.57 / 15.6 & \textbf{4.640} & \textbf{$+0.188$} & 1.46 / 14.8 \\
+Flat page means & 14.932 & $+10.480$ & 2.77 / 80.5 & 9.600 & $+5.148$ & 2.04 / 45.2 & 7.192 & $+2.740$ & 1.78 / 29.0 \\
+HSTA \code{keys} ($F{=}2$) & 20.443 & $+15.991$ & 2.98 / 140.0 & 13.980 & $+9.528$ & 2.51 / 77.8 & 8.841 & $+4.389$ & 1.90 / 41.1 \\
+HSTA \code{keys}+AB$_8$ & 353.7 & $+349.3$ & 168 / 743 & 270.3 & $+265.8$ & 117 / 625 & 177.1 & $+172.7$ & 50.7 / 619 \\
+\midrule
+HSTA \code{qcov} ($F{=}2$) & 6.500 & $+2.048$ & 1.79 / 23.6 & 5.641 & $+1.189$ & 1.71 / 18.6 & 4.914 & $+0.462$ & 1.53 / 15.8 \\
+\textbf{HSTA \code{qcov} ($F{=}16$)} & \textbf{5.761} & \textbf{$+1.308$} & \textbf{1.69} / 19.6 & 5.034 & $+0.582$ & 1.58 / 16.0 & 4.693 & $+0.241$ & 1.47 / 15.0 \\
+HSTA \code{qcov} ($F{=}16$)+B$_8$ & 5.798 & $+1.346$ & \textbf{1.69} / 19.9 & 5.059 & $+0.607$ & 1.60 / 16.0 & 4.683 & $+0.231$ & 1.47 / 14.9 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+At the tightest budget (512 tokens, 6.25\% of context), \code{HSTA qcov} ($F{=}16$) achieves the \textbf{lowest overall perplexity} (\textbf{5.761}, $\Delta{=}+1.308$), outperforming Quest (5.824, which scans all 128 pages vs.\ 72) and beating StreamingLLM (9.438) by 3.68 PPL; on code it beats Quest cleanly (1.69 vs.\ 1.89, dense 1.38). At 1{,}024 and 2{,}048 tokens it tracks Quest within 0.04--0.09 PPL (4.683 vs.\ 4.640 at 2K, within 0.23 PPL of dense).
+
+\paragraph{Honest negative result: uncalibrated diagonal Fix~A across 28 full-RoPE layers.} While \code{HSTA keys}+AB$_8$ lowers single-layer error on middle layers at $N{=}8{,}192$ (e.g., L8: $0.506\to 0.386$; L12: $0.475\to 0.250$; \cref{fig:exp_bc}b) and across all 6 global layers of \code{Qwen3.5-0.8B} (\cref{sec:exp_q35}), dropping it \emph{untrained} into all 28 layers of \code{Qwen3-0.6B} causes perplexity to blow up (353.7 at 512). The cause is Layer~0, where diagonal Fix~A overshoots the normalizer by \textbf{$+2.19$ nats} ($\Delta\log Z$: $-0.974\to +2.188$, raising L0 median error $0.454\to 1.054$), which then compounds across 28 residual blocks without fine-tuning. Geometry-first \code{qcov} avoids this completely without diagonal variance.
+
+\subsection{Moment-matched corrections and budgets (\code{Qwen3.5-0.8B}, 16K)}
+\label{sec:exp_q35}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig_fix_ablation.pdf}
+  \caption{\textbf{Fix~A and Fix~B on real \code{Qwen3.5-0.8B} 16K KV dumps} (\code{keys} split, 17{,}040 query rows across all 6 global layers, budget 832). \textbf{(a)} Fix~B alone barely moves the error ($0.193\to 0.191$) because summaries are too light; once Fix~A restores their mass, Fix~B adds a further drop to $0.129$ (\textbf{$-33.6\%$}). \textbf{(b)} Gain holds in every layer (L3: $0.118\to 0.060$). \textbf{(c)} All 24/24 (domain, layer, head) groups improve.}
   \label{fig:ablation}
 \end{figure}
 
-Three key findings emerge:
-\begin{itemize}
-  \item \textbf{Fix~A and Fix~B are strongly synergistic.} Fix~A alone cuts median normalizer drift by $42.5\%$ ($-0.4571 \to -0.2626$) and output error from $0.1934 \to 0.1455$. Adding rank-8 Fix~B alone without Fix~A yields only $0.1907$ because summary terms carry suppressed weights; once Fix~A restores summary mass, Fix~B drops error cleanly to $0.1293$ (rank~8) and $\mathbf{0.1285}$ (rank~16, \textbf{$-33.6\%$ overall}), with layer~3 dropping almost by half ($0.1184 \to 0.0599$).
-  \item \textbf{Compact storage overhead.} Measuring per-tree statistics for 16K windows ($D=256$, leaf $64$, fanout $2$, 8 levels; 67~MB float32 KV): \texttt{var} adds $1.0\,\text{MB}$ ($0.25\,\text{s}$ CPU build vs $0.26\,\text{s}$ baseline), and rank-8 above leaves adds $8.3\,\text{MB}$ ($0.59\,\text{s}$ build).
-  \item \textbf{Adaptive budget behavior.} On a 3-window sweep (24,720 rows), \texttt{mass:0.9} adapts across queries ($1{,}174.2$ exact tokens, median error $0.1760$), outperforming fixed \texttt{tok:832} ($0.2076$) while soft \texttt{head:128} ($\tau=1$) improves smoothness ($0.2419 \to 0.2174$) at matched nominal budget ($383.9$ tokens).
-\end{itemize}
-
-\subsection{GPU Kernel Latency and Memory Scaling \texorpdfstring{($N = 8\text{K} \dots 131\text{K}$)}{(N = 8K..131K)}}
-We benchmark single-layer forward+backward ($C=256$ query rows, $H=2$ KV heads, $D=128$, $L=64$, $F=16$, beams $[4,8]$ for $8\text{K}/16\text{K}$, $[2,4,8]$ for $32\text{K}$, $[4,4,8]$ for $64\text{K}/128\text{K}$) and single-query decoding ($C=1$) on an NVIDIA RTX~6000 Ada (\cref{tab:cuda}, \cref{fig:scaling}).
+When a query-free \code{keys} tree is used (e.g., before calibration or when generalizing across shifting query distributions), Fix~A and Fix~B provide large, uniform gains. On all 6 global layers of \code{Qwen3.5-0.8B} (14{,}405-token math paper + 16{,}314-token UI code, 17{,}040 rows, $L{=}64, F{=}2$; \cref{tab:fixab}, \cref{fig:ablation}), Fix~A cuts $|\Delta\log Z|$ by \textbf{42.5\%} ($-0.457\to -0.263$) and Fix~A+B$_{16}$ cuts median error by \textbf{33.6\%} ($0.193\to 0.129$). Overhead is small: on a 67\,MB fp32 16K cache ($D{=}256$), \code{var} adds 1.0\,MB (0.25\,s CPU build vs.\ 0.26\,s base) and rank-8 Fix~B above leaves adds 8.3\,MB (0.59\,s build). \Cref{fig:mass} confirms that unread summaries carry \textbf{36--61\%} of the softmax mass, mostly at middle levels. On a 3-window budget sweep (24{,}720 rows; \cref{fig:budget} in \cref{app:extra}), adaptive \code{mass:0.9} (1{,}174 tokens, error 0.176) beats fixed interpolation, and soft gates in \code{head:128} lower error from 0.242 to 0.217 at 384 tokens.
 
 \begin{table}[t]
 \centering
-\caption{RTX~6000 Ada (\texttt{sm\_89}) single-layer latency and peak allocated VRAM (\texttt{bf16} \& \texttt{fp32}, $H=2$, $D=128$, $C=256$ train / $C=1$ decode). \texttt{sdpa} skips at $N \ge 65{,}536$ due to quadratic mask limits.}
-\label{tab:cuda}
+\caption{\textbf{Summary corrections on \code{Qwen3.5-0.8B} 16K KV} (\code{keys} split, 17{,}040 rows). Best per budget in bold.}
+\label{tab:fixab}
 \small
-\resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lcrrrrrrrr@{}}
+\begin{tabular}{@{}llcccccc@{}}
 \toprule
-Dtype & $N$ & \texttt{split\_cuda} & \texttt{split\_ref} & \texttt{pages} & \texttt{sdpa} & \texttt{split\_cuda} Mem & \texttt{pages} Mem & \texttt{split\_cuda} $C{=}1$ & Ops Red. \\
+Budget & Summaries & Exact tok & Err.\ med & Err.\ mean & Err.\ p90 & $\Delta\log Z$ med & $\Delta\log Z$ p10 / p90 \\
 \midrule
-\texttt{bf16} & 8,192 & \textbf{1.941 ms} & 4.796 ms & 4.622 ms & 3.023 ms & \textbf{27.3 MB} & 358.0 MB & \textbf{0.702 ms} & 14.03$\times$ \\
-\texttt{bf16} & 16,384 & \textbf{1.953 ms} & 4.805 ms & 4.635 ms & 4.094 ms & \textbf{60.1 MB} & 383.1 MB & \textbf{0.745 ms} & 27.68$\times$ \\
-\texttt{bf16} & 32,768 & \textbf{2.023 ms} & 5.105 ms & 4.976 ms & 6.610 ms & \textbf{98.6 MB} & 422.6 MB & \textbf{0.691 ms} & 53.72$\times$ \\
-\texttt{bf16} & 65,536 & \textbf{1.929 ms} & 5.253 ms & 5.160 ms & --- & \textbf{178.9 MB} & 505.1 MB & \textbf{0.700 ms} & 101.76$\times$ \\
-\texttt{bf16} & 131,072 & \textbf{2.218 ms} & 5.389 ms & 5.463 ms & --- & \textbf{339.0 MB} & 668.0 MB & \textbf{0.701 ms} & \textbf{202.27$\times$} \\
+\multirow{5}{*}{\code{tok:832}} & mean & 830.0 & 0.1934 & 0.3383 & 0.9415 & $-0.4571$ & $-0.851$ / $-0.201$ \\
+ & + A & 830.4 & 0.1455 & 0.3026 & 0.9284 & $\mathbf{-0.2626}$ & $-0.615$ / $-0.085$ \\
+ & + B$_8$ & 830.0 & 0.1907 & 0.3363 & 0.9424 & $-0.4571$ & $-0.851$ / $-0.201$ \\
+ & + A + B$_8$ & 830.4 & 0.1293 & 0.2938 & $\mathbf{0.9283}$ & $\mathbf{-0.2626}$ & $-0.615$ / $-0.085$ \\
+ & + A + B$_{16}$ & 830.4 & \textbf{0.1285} & \textbf{0.2922} & $\mathbf{0.9283}$ & $\mathbf{-0.2626}$ & $-0.615$ / $-0.085$ \\
 \midrule
-\texttt{fp16} & 131,072 & \textbf{2.132 ms} & 5.318 ms & 5.339 ms & --- & \textbf{339.9 MB} & 668.9 MB & \textbf{0.702 ms} & 202.27$\times$ \\
-\texttt{fp32} & 32,768 & \textbf{1.967 ms} & 4.444 ms & 4.321 ms & 13.668 ms & \textbf{175.3 MB} & 462.8 MB & \textbf{0.633 ms} & 53.72$\times$ \\
-\texttt{fp32} & 131,072 & \textbf{2.918 ms} & 4.798 ms & 4.828 ms & --- & \textbf{646.6 MB} & 949.3 MB & \textbf{0.666 ms} & 202.27$\times$ \\
+\multirow{3}{*}{\code{log:128}} & mean & 383.3 & 0.2597 & 0.3937 & 0.9885 & $-0.6269$ & $-1.147$ / $-0.332$ \\
+ & + A & 383.4 & 0.1961 & 0.3523 & $\mathbf{0.9718}$ & $\mathbf{-0.3604}$ & $-0.809$ / $-0.123$ \\
+ & + A + B$_8$ & 383.4 & \textbf{0.1771} & \textbf{0.3406} & 0.9728 & $\mathbf{-0.3604}$ & $-0.809$ / $-0.123$ \\
 \bottomrule
-\end{tabular}}
+\end{tabular}
 \end{table}
 
 \begin{figure}[t]
   \centering
-  \includegraphics[width=\textwidth]{figures/fig2_scaling.pdf}
-  \caption{(a) Median latency on RTX~6000 Ada (\texttt{sm\_89}): \texttt{split\_cuda} stays nearly flat ($1.94 \to 2.22\,\text{ms}$ fwd+bwd, $\sim 0.70\,\text{ms}$ decode $C=1$) across $8\text{K} \to 131\text{K}$, whereas \texttt{sdpa} grows steeply and exceeds mask bounds at $64\text{K}$+. (b) Peak activation VRAM and arithmetic reduction up to $202.27\times$.}
-  \label{fig:scaling}
+  \begin{minipage}[c]{0.46\textwidth}\centering
+    \includegraphics[width=\linewidth]{figures/fig_mass_levels.pdf}
+  \end{minipage}\hfill
+  \begin{minipage}[c]{0.51\textwidth}
+    \caption{\textbf{Summaries carry roughly half the softmax mass} on \code{Qwen3.5-0.8B} at 832 exact tokens (5\% of 16K). Exact leaves hold 39\% (L3) to 64\% (L11); the rest sits in summary nodes, mostly at middle tree levels (clusters of 256--2{,}048 tokens). Drop-based selectors erase this entire portion of the normalizer.}
+    \label{fig:mass}
+  \end{minipage}
 \end{figure}
 
-Over a $16\times$ context expansion ($8\text{K} \to 131\text{K}$), \texttt{split\_cuda} training latency increases by only $14\%$ ($1.941 \to 2.218\,\text{ms}$ in \texttt{bf16}, $2.46\times$ faster than PyTorch \texttt{pages} and $3.27\times$ faster than \texttt{sdpa} at $32\text{K}$), while $C=1$ decode remains essentially constant at $0.691$--$0.745\,\text{ms}$ ($2.52\times$ faster than custom-backward \texttt{gather} at $131\text{K}$). Similarly, on CPU (4 threads, $D=256$, 512 rows, $N=65{,}536$), leaf-paged \texttt{pages} cuts fwd+bwd step time from $0.84\,\text{s}$ (\texttt{sdpa}) and $0.64\,\text{s}$ (\texttt{dense}) down to $0.36\,\text{s}$ while nearly halving live memory ($285\,\text{MB}$ vs $529\,\text{MB}$).
+\subsection{GPU kernel latency and memory scaling ($N{=}8\text{K}\to 131\text{K}$)}
+\label{sec:exp_cuda}
 
-\subsection{\texttt{TieredLeafStore} SSD Paging and Memory Hierarchy}
-\cref{fig:ssd} plots the memory and I/O behavior of \texttt{TieredLeafStore} when LRU capacity is capped at $75\%$ of the layer's leaves per KV head across sequential query chunks. Even at $N = 131{,}072$ ($128\,\text{MB}$ leaf payload for $H=2$, $D=128$, \texttt{bf16}), HBM-resident \texttt{PackedTreeMeta} occupies just \textbf{6.316\,MB} ($4.9\%$ of leaf payload), chunk deduplication yields a consistent \textbf{1.226$\times$--1.265$\times$} page reuse factor across queries, and the LRU cache absorbs $70.6\%$ of reads at $8\text{K}$ and $44.7\%$ at $64\text{K}$ ($19.7\%$ under uniform random query stress at $128\text{K}$).
+On an NVIDIA RTX~6000 Ada (\code{sm\_89}, PyTorch 2.14, CUDA 13.0, bf16, $H{=}2$, $D{=}128$, $L{=}64$, $F{=}16$; \cref{fig:scaling}, \cref{tab:cuda}), \code{split\_cuda} training latency ($C{=}256$ fwd+bwd) grows by only \textbf{14\%} over a $16\times$ context expansion ($1.94\to 2.22$\,ms), running $3.27\times$ faster than dense SDPA at 32K (SDPA skips at $\ge$64K) and $2.46\times$ faster than PyTorch \code{pages} at 128K. Single-query decode stays flat at \textbf{0.69--0.75\,ms} ($2.52\times$ faster than \code{gather} at 128K), with up to \textbf{202$\times$} theoretical ops reduction. Note: \code{PackedTreeMeta} here is stored in fp32 (6.32\,MB = 4.9\% of the 128\,MB bf16 payload), vs.\ 1.69\% in bf16 (\cref{sec:exp_disk}).
 
 \begin{figure}[t]
   \centering
-  \includegraphics[width=\textwidth]{figures/fig4_ssd_paging.pdf}
-  \caption{(a) \texttt{TieredLeafStore} LRU hit rate and deduplicated page reuse across context lengths (cache cap $= 75\%$ of leaves/head). (b) Contrast between HBM-resident tree index (\texttt{PackedTreeMeta}, $0.39$--$6.32\,\text{MB}$) and full leaf payload / per-chunk SSD traffic.}
-  \label{fig:ssd}
+  \includegraphics[width=\textwidth]{figures/fig_scaling.pdf}
+  \caption{\textbf{RTX~6000 Ada CUDA scaling} (bf16, $H{=}2, D{=}128$). \textbf{(a)} Forward+backward ($C{=}256$) rises only 14\% from 8K to 128K. \textbf{(b)} Single-query decode ($C{=}1$) stays flat near 0.70\,ms. \textbf{(c)} Peak activation VRAM and arithmetic reduction up to $202\times$.}
+  \label{fig:scaling}
 \end{figure}
 
-\subsection{Limitations and Ongoing Scope}
-The experimental measurements reported in this paper focus on isolated operator fidelity against exact attention on real \texttt{Qwen3.5-0.8B} KV states and single-layer CUDA/CPU kernel microbenchmarks. Full multi-stage fine-tuning and end-to-end downstream long-context LLM retrieval evaluations combining \texttt{hsta:head} with hybrid recurrent/looped backbones remain active ongoing work and are intentionally left out of the present empirical claims. Similarly, while \texttt{ptxas} and Lean~4 specifications are verified independently, running an automated PTX-level proof checker end-to-end over the exported binaries requires external \texttt{TensorLean} toolchain integration.
+\begin{table}[h]
+\centering
+\caption{\textbf{RTX~6000 Ada latency and memory} (bf16; beams $[4,8]$ at 8K/16K, $[2,4,8]$ at 32K, $[4,4,8]$ at 64K/128K). Full fp16/fp32 table in \cref{app:extra}.}
+\label{tab:cuda}
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}rcccccccc@{}}
+\toprule
+$N$ & \code{split\_cuda} & \code{pages} & SDPA & Peak VRAM & Decode $C{=}1$ & Ops red. & Meta (fp32) & Leaf KV (bf16) \\
+\midrule
+8{,}192 & \textbf{1.94\,ms} & 4.62\,ms & 3.02\,ms & 27\,MB & \textbf{0.70\,ms} & 14$\times$ & 0.39\,MB & 8\,MB \\
+16{,}384 & \textbf{1.95\,ms} & 4.64\,ms & 4.09\,ms & 60\,MB & \textbf{0.75\,ms} & 28$\times$ & 0.79\,MB & 16\,MB \\
+32{,}768 & \textbf{2.02\,ms} & 4.98\,ms & 6.61\,ms & 99\,MB & \textbf{0.69\,ms} & 54$\times$ & 1.58\,MB & 32\,MB \\
+65{,}536 & \textbf{1.93\,ms} & 5.16\,ms & --- & 179\,MB & \textbf{0.70\,ms} & 102$\times$ & 3.16\,MB & 64\,MB \\
+131{,}072 & \textbf{2.22\,ms} & 5.46\,ms & --- & 339\,MB & \textbf{0.70\,ms} & \textbf{202$\times$} & 6.32\,MB & 128\,MB \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 % ==============================================================================
-\section{Conclusion}
+\section{Limitations and Conclusion}
 \label{sec:conclusion}
 
-We presented \textbf{HSTA (Hierarchical Summary-Tree Attention)}, a unified algorithmic and systems framework that replaces linear KV-cache scans with exact-partition hierarchical tree search, moment-matched far-field corrections (Fixes~A, B, and~E), differentiable query-conditioned read budgets, and a two-block split CUDA/SIMD execution engine backed by Lean~4 PTX specifications. Across real LLM KV dumps and RTX~6000 Ada benchmarks up to $131\text{K}$ tokens, HSTA achieves near-constant $1.94$--$2.22\,\text{ms}$ kernel time, $202.27\times$ arithmetic savings, and a $33.6\%$ error reduction over first-order mean summaries. Code, examples, formal specifications, and documentation are released at \url{https://github.com/uchebnick/HSTA}.
+\paragraph{Limitations.} (1) \emph{End-to-end scale:} Our operator, PPL, and NVMe tests evaluate 0.6B--0.8B models up to 16K tokens (CUDA kernels to 128K); 64K--1M end-to-end downstream tasks (RULER, LongBench) and fine-tuning with learned \code{hsta:head} remain future work. (2) \emph{Post-RoPE phase drift of \code{qcov}:} On full-RoPE models, post-RoPE $M=\E[qq^\top]$ rotates with position (\cref{sec:exp_a}); scaling cleanly beyond calibration length favors partial-RoPE/NoPE global layers (such as \code{Qwen3.5}), pre-RoPE indexing, or per-band $M$. (3) \emph{Static trees and boundary stability:} Newly generated tokens use a local window merged via $\lse$ with periodic rebuilds; balanced median cuts also reshuffle leaves under key perturbations (making spill-tree overlap worthwhile). (4) \emph{Diagonal Fix~A:} Diagonal variance overestimates $q^\top\Sigma_A q$ inside \code{qcov} slabs (ratio 0.844) and can overshoot in Layer~0 if dropped in untrained across 28 full-RoPE layers (\cref{sec:exp_bc}); low-rank covariance Fix~A is left for future work. (5) \emph{Verification:} Lean~4 files specify kernel invariants rather than machine-checking exported PTX.
 
+\paragraph{Conclusion.} HSTA lets long-context KV caches live on disk by combining a compact query-metric tree index (\code{qcov}, 1.69\% of KV bytes), exact fixed-size leaf pages from balanced binary bisection, exact-partition softmax summaries with moment-matched corrections, differentiable adaptive budgets, and a zero-spill split execution engine. Code, kernels, Lean~4 specs, and reproducible experiment scripts are released at \url{https://github.com/uchebnick/HSTA}.
+
+\FloatBarrier
+{\footnotesize\setlength{\bibsep}{0.6pt}
 \bibliographystyle{plainnat}
-\bibliography{references}
+\bibliography{references}}
+
+% ==============================================================================
+\clearpage
+\appendix
+
+\section{Traversal Algorithm}
+\label{app:alg}
+
+\begin{algorithm}[h]
+\caption{HSTA Top-Down Traversal (Single Query Row $q$)}
+\label{alg:traverse}
+\begin{algorithmic}[1]
+\Require Tree levels $T{-}1,\dots,0$; beams $b_{T-1},\dots,b_0$; optional Fix~A/B stats and budget rule
+\State $\mathcal{C}_{T-1} \gets$ all top-level nodes;\quad $(m_s,\ell_s,o_s) \gets (-\infty, 0, \mathbf{0})$
+\For{$\ell = T{-}1$ \textbf{downto} $0$}
+  \State Score every $A \in \mathcal{C}_\ell$: $s_A \gets \beta q^\top \mu_A + \log n_A$ \Comment{$+ J_A(q)$ if \code{jensen\_select}}
+  \State $\mathcal{K}_\ell \gets \text{top-}k_\ell(\mathcal{C}_\ell)$ ($k_\ell \le b_\ell$: fixed, \code{mass}, or \code{head});\quad $\mathcal{U}_\ell \gets \mathcal{C}_\ell \setminus \mathcal{K}_\ell$
+  \State Online-softmax update of $(m_s,\ell_s,o_s)$ with $\{(s_A,\tilde v_A)\}_{A\in\mathcal{U}_\ell}$
+  \If{$\ell > 0$} $\mathcal{C}_{\ell-1} \gets \bigcup_{A\in\mathcal{K}_\ell}\operatorname{children}(A)$ \EndIf
+\EndFor
+\State \Return kept leaves $\mathcal{K}_0$ (fetched by Stage~1.5, read in Block~2) and $(m_s,\ell_s,o_s)$
+\end{algorithmic}
+\end{algorithm}
+
+\section{Proofs}
+\label{app:proofs}
+
+\paragraph{Proof of \cref{thm:qcov}.} Let $\bar k_t = k_t - \mu_A$. For any fixed $q$, $\Var_{t\in A}(\beta q^\top k_t) = \frac{\beta^2}{n_A}\sum_{t\in A}(q^\top \bar k_t)^2 = \frac{\beta^2}{n_A}\sum_{t\in A}\bar k_t^\top (qq^\top)\bar k_t$. Taking expectation over $q$ and using linearity of expectation with $M = \E_q[qq^\top] = T^\top T$ (symmetric $T=M^{1/2}$):
+\[
+  \E_q[\Var_{t\in A}(\beta q^\top k_t)] = \frac{\beta^2}{n_A}\sum_{t\in A}\bar k_t^\top T^\top T \bar k_t = \frac{\beta^2}{n_A}\sum_{t\in A}\norm{T(k_t-\mu_A)}_2^2 = \beta^2 \tr(T\Sigma_A T).
+\]
+Multiplying by $n_A/N$ and summing over $A\in\mathcal{P}$ yields \cref{eq:qcov}. \qed
+
+\paragraph{Proof of \cref{prop:qcov_acc}.} Let $X = \beta q^\top(k_t - \mu_A)$ with $t$ uniform on $A$, so $\E[X]=0$, $\Var(X)=\beta^2 q^\top\Sigma_A q$, and $g_A(q) = \log\E[e^X]$. Jensen's inequality gives $g_A(q)\ge 0$. Since $X$ lies in an interval of width $\Delta_A(q)$, Hoeffding's lemma gives $\log\E[e^X] \le \frac{1}{8}\Delta_A(q)^2$; Cauchy--Schwarz gives $X \le \beta\norm{q}r_A$, hence $\log\E[e^X] \le \beta\norm{q}r_A$. Expanding the cumulant-generating function around $\beta=0$ yields $\log\E[e^X] = \frac{1}{2}\Var(X) + O(\beta^3) = \frac{1}{2}\beta^2 q^\top\Sigma_A q + O(\beta^3)$; taking $\E_q[\cdot]$ gives $\frac{1}{2}\beta^2\tr(T\Sigma_A T) + O(\beta^3)$. \qed
+
+\paragraph{Proof of \cref{thm:partition}.} By downward induction on $\ell$, $\{1,\dots,N\} = (\bigsqcup_{A\in\mathcal{C}_\ell}A) \sqcup (\bigsqcup_{j>\ell}\bigsqcup_{A\in\mathcal{U}_j}A)$. At $\ell=T{-}1$, top-level nodes partition $\{1,\dots,N\}$. At each step, $\mathcal{C}_\ell = \mathcal{K}_\ell \sqcup \mathcal{U}_\ell$ and replacing each $A\in\mathcal{K}_\ell$ by its disjoint children preserves disjointness and union completeness. At $\ell=0$, this gives (i). Full beams force $\mathcal{U}_\ell=\emptyset$ for all $\ell$, giving (ii). If $k_t=\mu_A$ and $v_t=\bar v_A$ inside every $A\in\mathcal{S}$, then $\sum_{t\in A}e^{\beta q^\top k_t}=e^{s_A(q)}$ and $\sum_{t\in A}e^{\beta q^\top k_t}v_t=e^{s_A(q)}\bar v_A$, matching the summary term identically, giving (iii). \qed
+
+\begin{proposition}[Fix~A safety bound and Clarke subgradient]
+\label{prop:jensen}
+$s_A^{\text{A}}(q) \le \log n_A + \beta q^\top\mu_A + \beta\norm{q}r_A$ for all $q$, which upper-bounds $\log\sum_{t\in A}e^{\beta q^\top k_t}$. An exact Clarke subgradient is $\beta^2(\sigma_A^2\odot q)$ when the quadratic branch is strictly smaller, $\beta r_A q/\norm{q}$ when the radial branch is strictly smaller ($q\neq 0$), and their average on the tie ($0$ at $q=0$).
+\end{proposition}
+\begin{proof}
+Immediate from $\beta q^\top k_t \le \beta q^\top\mu_A + \beta\norm{q}r_A$ (Cauchy--Schwarz) and $J_A(q) \le \beta\norm{q}r_A$.
+\end{proof}
+
+\begin{proposition}[Fix~E mass preservation and zero-init identity]
+\label{prop:mix}
+For any probes $\{p_j,c_j\}$, $\sum_j n_{A,j} = n_A$. At $p_j=0, c_j=0$, every sub-summary equals $(\mu_A,\bar v_A,\sigma_A^2)$ with count $n_A/m$, yielding the exact same softmax contribution as the single-mean summary.
+\end{proposition}
+\begin{proof}
+$\sum_j a_{t,j}=1$ for all $t\in A$, so $\sum_j n_{A,j}=n_A$. At zero init, $a_{t,j}=1/m$, so all $m$ copies share $(\mu_A,\bar v_A,\sigma_A^2)$ and $\sum_{j=1}^m \frac{n_A}{m}e^{\beta q^\top\mu_A+J_A(q)}\bar v_A = n_A e^{\beta q^\top\mu_A+J_A(q)}\bar v_A$.
+\end{proof}
+
+\section{Single-Probe Normalizer Recovery for Fused SDPA}
+\label{app:probe}
+Fused \code{scaled\_dot\_product\_attention} returns only the normalized sum. To apply Fix~B, HSTA appends one probe token with zero key, logit $\hat\beta = \lse_{A\in\mathcal{C}_{T-1}} s_A$, and unit value in one padded tail coordinate. Reading the probe output coordinate $o$ recovers $\log Z = \hat\beta + \log(1-o) - \log o$, $\text{out}_{\text{mean}} = \text{out}_{\text{real}}/(1-o)$, and $w_A = e^{s_A - \log Z}$ in one kernel call, after which $\sum_{A\in\mathcal{S}} w_A \delta_A(q)$ is added outside SDPA.
+
+\section{Additional Figures and Full CUDA Measurements}
+\label{app:extra}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.84\textwidth]{figures/fig_budget.pdf}
+  \caption{\textbf{Budget sweep on \code{Qwen3.5-0.8B} 16K KV} (3 windows: math, code, tech-QA; 24{,}720 rows; \code{keys} split, mean summaries). Adaptive \code{mass:0.9} lies below the fixed top-$k$ curve; soft gates in \code{head:128} lower error from 0.242 to 0.217 at 384 tokens.}
+  \label{fig:budget}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\caption{Full RTX~6000 Ada measurements ($H{=}2, D{=}128, L{=}64, F{=}16$). Times in ms, peak allocated VRAM in MB.}
+\small
+\setlength{\tabcolsep}{3.8pt}
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+dtype & $N$ & \code{split\_cuda} & \code{split\_ref} & \code{pages} & SDPA & peak (split) & peak (pages) & dec.\ split & dec.\ gather \\
+\midrule
+bf16 & 8{,}192 & 1.941 & 4.796 & 4.622 & 3.023 & 27.3 & 358.0 & 0.702 & 1.365 \\
+bf16 & 16{,}384 & 1.953 & 4.805 & 4.635 & 4.094 & 60.1 & 383.1 & 0.745 & 1.356 \\
+bf16 & 32{,}768 & 2.023 & 5.105 & 4.976 & 6.610 & 98.6 & 422.6 & 0.691 & 1.747 \\
+bf16 & 65{,}536 & 1.929 & 5.253 & 5.160 & --- & 178.9 & 505.1 & 0.700 & 1.754 \\
+bf16 & 131{,}072 & 2.218 & 5.389 & 5.463 & --- & 339.0 & 668.0 & 0.701 & 1.767 \\
+\midrule
+fp16 & 8{,}192 & 1.940 & 4.751 & 4.553 & 2.924 & 133.4 & 456.7 & 0.646 & 1.368 \\
+fp16 & 16{,}384 & 1.947 & 4.794 & 4.577 & 3.948 & 59.5 & 382.5 & 0.651 & 1.395 \\
+fp16 & 32{,}768 & 1.921 & 5.172 & 4.960 & 6.616 & 98.6 & 422.6 & 0.674 & 1.781 \\
+fp16 & 65{,}536 & 1.939 & 5.223 & 5.191 & --- & 178.9 & 505.1 & 0.696 & 1.738 \\
+fp16 & 131{,}072 & 2.132 & 5.318 & 5.339 & --- & 339.9 & 668.9 & 0.702 & 1.761 \\
+\midrule
+fp32 & 8{,}192 & 1.845 & 3.912 & 3.759 & 4.312 & 149.6 & 429.7 & 0.615 & 1.305 \\
+fp32 & 16{,}384 & 1.824 & 3.999 & 3.818 & 7.297 & 97.8 & 379.7 & 0.617 & 1.322 \\
+fp32 & 32{,}768 & 1.967 & 4.444 & 4.321 & 13.668 & 175.3 & 462.8 & 0.633 & 1.691 \\
+fp32 & 65{,}536 & 2.466 & 4.595 & 4.525 & --- & 332.2 & 631.2 & 0.665 & 1.729 \\
+fp32 & 131{,}072 & 2.918 & 4.798 & 4.828 & --- & 646.6 & 949.3 & 0.666 & 1.711 \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \end{document}
